@@ -1,0 +1,13 @@
+.godot/
+build/
+.DS_Store
+.godot-mcp/
+.mcp/
+godot_mcp.log
+godot_mcp_runtime.gd
+godot_mcp_runtime.gd.uid
+.mcp_input_receiver.gd
+.mcp_input_receiver.gd.uid
+.playwright-mcp/
+opencode.jsonc
+/memory
