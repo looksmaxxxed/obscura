@@ -1,0 +1,46 @@
+name: CI
+
+"on": [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Godot 4.8
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/Godot_v4.8-stable_linux.x86_64.zip"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip \
+            --output "$archive"
+          echo "df6cc1aa1dab73ae61bfe9607a4cbcd8e9d8312f1c2792bc7234c2c3bb3b8893  $archive" | sha256sum --check --strict
+          unzip -q "$archive" -d "$RUNNER_TEMP/godot"
+
+      - name: Check project
+        env:
+          GODOT: ${{ runner.temp }}/godot/Godot_v4.8-stable_linux.x86_64
+        run: |
+          set -euo pipefail
+          run_godot() {
+            "$GODOT" --headless --path . "$@" 2>&1 | tee "$RUNNER_TEMP/godot.log"
+            if grep -q 'ERROR:' "$RUNNER_TEMP/godot.log"; then
+              return 1
+            fi
+          }
+
+          run_godot --editor --import
+          for script in scripts/*.gd; do
+            run_godot --check-only --script "$script"
+          done
+          run_godot --script .github/smoke.gd
