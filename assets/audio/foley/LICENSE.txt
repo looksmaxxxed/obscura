@@ -1,0 +1,39 @@
+Obscura foley excerpts
+
+Source author: Kenney Vleugels (Kenney.nl)
+License: Creative Commons Zero 1.0 Universal (CC0)
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Official source packs:
+https://kenney.nl/assets/casino-audio — Casino Audio 1.1
+https://kenney.nl/assets/rpg-audio — RPG Audio
+
+Both downloaded source archives include License.txt identifying Kenney Vleugels
+and allowing personal and commercial use under CC0.
+
+card_browse_1/2/3.wav:
+Casino Audio card-slide-1, card-slide-3, card-slide-6 and card-fan-1.
+
+book_turn_1/2/3.wav:
+RPG Audio bookFlip1, bookFlip2 and bookFlip3.
+
+book_open_1.wav (0.72 seconds):
+RPG Audio bookFlip2/3 and Casino Audio card-fan-2.
+
+book_close_1.wav (0.58 seconds):
+RPG Audio bookFlip2/3 and Casino Audio card-fan-1.
+
+Opening/closing edits: selected paper-only excerpts, two 280 Hz high-pass
+stages, gentle 6900 Hz low-pass, soft fades and transient compression,
+matched levels, staggered layers at the original playback speed.
+No creak, bookOpen, metal, sustained tone, synthesized strike or reverb.
+
+skull_land_1/2/3/4.wav:
+Casino Audio die-throw-1/2/3/4 and RPG Audio metalClick.
+
+Changes for Obscura:
+Selected excerpts, mono downmix and 44100 Hz 16-bit PCM conversion, DC/high-pass
+and gentle low-pass filtering, attack/tail fades, level matching, feed-forward
+transient compression on the paper turns, and mixing of the source foley.
+Skull sounds contain one main contact and three quieter, non-uniform rebounds,
+all within one 0.34-second file. No coin, bell or generated oscillator layers.

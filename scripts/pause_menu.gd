@@ -3,17 +3,32 @@ extends Control
 signal resumed
 signal menu_requested
 signal quit_requested
+signal settings_changed(sensitivity: float, ambience: float, effects: float)
+signal settings_closed
 
 const GOLD := Color("#d6bc85")
 
 var resume_button: EngravedButton
 var menu_button: EngravedButton
+var settings_button: EngravedButton
 var quit_button: EngravedButton
 var _shade: MenuShade
 var _column: VBoxContainer
 var _title: Label
 var _engraving: Engraving
 var _is_title := false  # chapel._ready() first opens the title via set_open(true, true).
+var _result := 0
+var _settings_open := false
+var _settings_column: VBoxContainer
+var _controls_tab: EngravedButton
+var _sound_tab: EngravedButton
+var _controls_page: VBoxContainer
+var _sound_page: VBoxContainer
+var _reference_grid: GridContainer
+var _back_button: BackButton
+var _sensitivity_slider: EngravedSlider
+var _ambience_slider: EngravedSlider
+var _effects_slider: EngravedSlider
 
 
 class EngravedButton extends Button:
@@ -30,6 +45,8 @@ class EngravedButton extends Button:
 		_set_text_colors(false)
 		focus_entered.connect(_update_highlight)
 		focus_exited.connect(_update_highlight)
+		if toggle_mode:
+			toggled.connect(_update_highlight.unbind(1))
 
 	func _gui_input(event: InputEvent) -> void:
 		if event is InputEventMouseMotion and event.relative != Vector2.ZERO and not has_focus():
@@ -48,7 +65,7 @@ class EngravedButton extends Button:
 			highlight.kill()
 			highlight = null
 		attention = 0.0
-		var selected := has_focus()
+		var selected := has_focus() or button_pressed
 		_set_text_colors(selected)
 		if not selected:
 			return
@@ -56,13 +73,16 @@ class EngravedButton extends Button:
 		highlight.tween_property(self, "attention", 1.0, 0.14)
 
 	func _draw() -> void:
-		if not has_focus():
+		if not has_focus() and not button_pressed:
 			return
 		var center := size * 0.5
 		var color := Color(0.83, 0.69, 0.42, 0.12 + attention * 0.62)
 		var half_width := size.x * (0.25 + attention * 0.12)
-		draw_line(Vector2(center.x - half_width, size.y - 5.0),
-				Vector2(center.x + half_width, size.y - 5.0), color, 1.0, true)
+		if not toggle_mode or button_pressed:
+			draw_line(Vector2(center.x - half_width, size.y - 5.0),
+					Vector2(center.x + half_width, size.y - 5.0), color, 1.0, true)
+		if not has_focus():
+			return
 		for side in [-1.0, 1.0]:
 			var point := Vector2(center.x + side * (size.x * 0.5 - 24.0), center.y)
 			var diamond := PackedVector2Array([
@@ -72,6 +92,78 @@ class EngravedButton extends Button:
 			draw_polyline(diamond, Color(color, attention * 0.85), 1.0, true)
 			draw_line(point + Vector2(side * 10, 0), point + Vector2(side * 22, 0),
 					Color(color, attention * 0.65), 1.0, true)
+
+
+class BackButton extends EngravedButton:
+	func _ready() -> void:
+		super._ready()
+		custom_minimum_size = Vector2(44.0, 44.0)
+		accessibility_name = "Назад"
+		mouse_entered.connect(queue_redraw)
+		mouse_exited.connect(queue_redraw)
+
+	func _draw() -> void:
+		var selected := has_focus() or is_hovered()
+		var ink := Color("#f0dbad") if selected else GOLD
+		if button_pressed:
+			ink = Color.WHITE
+		var width := 1.5 + attention * 0.5 if selected else 1.25
+		var center := size * 0.5
+		draw_line(center + Vector2(11, 0), center + Vector2(-10, 0), ink, width, true)
+		draw_polyline(PackedVector2Array([
+			center + Vector2(-2, -8), center + Vector2(-10, 0), center + Vector2(-2, 8)
+		]), ink, width, true)
+
+
+class EngravedSlider extends HSlider:
+	var value_label: Label
+	var display_percent := true
+
+	func _ready() -> void:
+		custom_minimum_size = Vector2(0.0, 40.0)
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		var empty := StyleBoxEmpty.new()
+		for state in ["slider", "grabber_area", "grabber_area_highlight"]:
+			add_theme_stylebox_override(state, empty)
+		var image := Image.create_empty(1, 1, false, Image.FORMAT_RGBA8)
+		image.fill(Color.TRANSPARENT)
+		var invisible := ImageTexture.create_from_image(image)
+		for state in ["grabber", "grabber_highlight", "grabber_disabled"]:
+			add_theme_icon_override(state, invisible)
+		add_theme_constant_override("center_grabber", 1)
+		focus_entered.connect(queue_redraw)
+		focus_exited.connect(queue_redraw)
+		value_changed.connect(_refresh_value)
+		resized.connect(queue_redraw)
+
+	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventMouseMotion and event.relative != Vector2.ZERO and not has_focus():
+			grab_focus()
+
+	func refresh() -> void:
+		value_label.text = "%d%%" % roundi(value * 100.0) if display_percent else str(roundi(value))
+		queue_redraw()
+
+	func _refresh_value(_value: float) -> void:
+		refresh()
+
+	func _draw() -> void:
+		var selected := has_focus()
+		var ink := Color("#f0dbad") if selected else GOLD
+		var y := size.y * 0.5
+		draw_line(Vector2(0, y), Vector2(size.x, y), Color(GOLD, 0.35), 1.0, true)
+		var center := Vector2(size.x * ratio, y)
+		draw_line(Vector2(0, y), center, Color(ink, 0.8), 1.0, true)
+		for x in [0.0, size.x]:
+			draw_line(Vector2(x, y - 3), Vector2(x, y + 3), Color(GOLD, 0.6), 1.0, true)
+		var diamond := PackedVector2Array([
+			center + Vector2(0, -7), center + Vector2(5, 0),
+			center + Vector2(0, 7), center + Vector2(-5, 0), center + Vector2(0, -7)
+		])
+		draw_colored_polygon(diamond, Color("#18130f"))
+		draw_polyline(diamond, ink, 1.0, true)
+		if selected:
+			draw_circle(center, 1.5, ink, true, -1.0, true)
 
 
 class Engraving extends Control:
@@ -142,6 +234,7 @@ class MenuShade extends Control:
 
 func _ready() -> void:
 	name = "PauseMenu"
+	process_mode = Node.PROCESS_MODE_ALWAYS
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	visible = false
@@ -174,28 +267,36 @@ func _ready() -> void:
 	_column.add_child(_title)
 	_engraving = Engraving.new()
 	_column.add_child(_engraving)
-	resume_button = _add_button("Resume", "Продолжить", resumed.emit)
-	menu_button = _add_button("MenuRequested", "В меню", menu_requested.emit)
-	quit_button = _add_button("Quit", "Выйти", quit_requested.emit)
+	resume_button = _add_button(_column, "Resume", "Продолжить", resumed.emit)
+	settings_button = _add_button(_column, "Settings", "Настройки", _open_settings)
+	menu_button = _add_button(_column, "MenuRequested", "В меню", menu_requested.emit)
+	quit_button = _add_button(_column, "Quit", "Выйти", quit_requested.emit)
+	_build_settings(title_font)
 	_column.minimum_size_changed.connect(_position_column)
 	resized.connect(_position_column)
 
 
-func _add_button(node_name: String, label: String, action: Callable) -> EngravedButton:
+func _add_button(parent: Control, node_name: String, label: String, action: Callable,
+		is_tab: bool = false) -> EngravedButton:
 	var button := EngravedButton.new()
 	button.name = node_name
 	button.text = label
+	button.toggle_mode = is_tab
+	if is_tab:
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	button.pressed.connect(action)
-	_column.add_child(button)
+	parent.add_child(button)
 	return button
 
 
 func _configure_menu() -> void:
-	_shade.title_mode = _is_title
+	_shade.title_mode = not _settings_open and (_is_title or _result != 0)
 	_shade.queue_redraw()
 	_engraving.title_mode = _is_title
-	resume_button.text = "Старт" if _is_title else "Продолжить"
+	_title.text = ("Победа" if _result > 0 else "Поражение") if _result != 0 else "Obscura"
+	resume_button.text = "Снова" if _result != 0 else ("Старт" if _is_title else "Продолжить")
 	menu_button.visible = not _is_title
+	settings_button.visible = _result == 0
 	# canvas_items + expand already scales the 1280×720 logical canvas.
 	_title.add_theme_font_size_override("font_size", 112 if _is_title else 64)
 	_column.custom_minimum_size.x = 480.0 if _is_title else 440.0
@@ -205,6 +306,8 @@ func _configure_menu() -> void:
 	var active: Array[EngravedButton] = [resume_button, quit_button]
 	if not _is_title:
 		active.insert(1, menu_button)
+	if _result == 0:
+		active.insert(1, settings_button)
 	for i in active.size():
 		var previous := active[i].get_path_to(active[(i - 1 + active.size()) % active.size()])
 		var next := active[i].get_path_to(active[(i + 1) % active.size()])
@@ -219,20 +322,247 @@ func _configure_menu() -> void:
 func _position_column() -> void:
 	if not visible:
 		return
+	if _settings_open:
+		_settings_column.reset_size()
+		# The hidden controls page retains its layout, so both tabs share this anchor.
+		var reference_center := _controls_page.position + _reference_grid.position + _reference_grid.size * 0.5
+		_settings_column.position = size * 0.5 - reference_center
+		return
 	_column.reset_size()
-	var center_x := size.x * (0.26 if _is_title else 0.50)
+	var center_x := size.x * (0.26 if _is_title or _result != 0 else 0.50)
 	_column.position = Vector2(center_x - _column.size.x * 0.5,
 			size.y * 0.5 - _column.size.y * 0.5)
 
 
-func set_open(value: bool, is_title: bool = false) -> void:
+func set_open(value: bool, is_title: bool = false, result: int = 0) -> void:
 	get_viewport().gui_release_focus()
+	_settings_open = false
+	_settings_column.hide()
+	_column.show()
 	if not value:
 		hide()
 		return
-	if _is_title != is_title:
-		_is_title = is_title
-		_configure_menu()
+	_is_title = is_title
+	_result = result
+	_configure_menu()
 	show()
 	_position_column()
 	resume_button.grab_focus()
+
+
+func _build_settings(title_font: Font) -> void:
+	_settings_column = VBoxContainer.new()
+	_settings_column.name = "SettingsMenu"
+	_settings_column.custom_minimum_size.x = 760.0
+	_settings_column.add_theme_constant_override("separation", 6)
+	add_child(_settings_column)
+	var heading := _settings_label("Настройки", 40)
+	heading.add_theme_font_override("font", title_font)
+	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var header := Control.new()
+	header.name = "SettingsHeader"
+	header.custom_minimum_size.y = maxf(44.0, heading.get_combined_minimum_size().y)
+	header.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_settings_column.add_child(header)
+	header.add_child(heading)
+	heading.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_back_button = BackButton.new()
+	_back_button.name = "Back"
+	_back_button.pressed.connect(_close_settings)
+	header.add_child(_back_button)
+	_back_button.set_anchors_and_offsets_preset(Control.PRESET_CENTER_LEFT)
+	var engraving := Engraving.new()
+	engraving.custom_minimum_size.y = 44.0
+	_settings_column.add_child(engraving)
+	var tabs := HBoxContainer.new()
+	tabs.add_theme_constant_override("separation", 32)
+	_settings_column.add_child(tabs)
+	_controls_tab = _add_button(tabs, "Controls", "Управление", _show_settings_tab.bind(0), true)
+	_sound_tab = _add_button(tabs, "Sound", "Звук", _show_settings_tab.bind(1), true)
+	_controls_tab.custom_minimum_size.y = 44.0
+	_sound_tab.custom_minimum_size.y = 44.0
+	# The spacer and extra 6 px container separation add 24 px after the tabs.
+	var content_gap := Control.new()
+	content_gap.name = "ContentGap"
+	content_gap.custom_minimum_size.y = 18.0
+	content_gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_settings_column.add_child(content_gap)
+	_controls_page = VBoxContainer.new()
+	_controls_page.name = "ControlsPage"
+	_controls_page.custom_minimum_size = Vector2(632.0, 384.0)
+	_controls_page.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_controls_page.alignment = BoxContainer.ALIGNMENT_CENTER
+	_controls_page.add_theme_constant_override("separation", 24)
+	_settings_column.add_child(_controls_page)
+	_reference_grid = GridContainer.new()
+	_reference_grid.name = "Reference"
+	_reference_grid.columns = 2
+	_reference_grid.add_theme_constant_override("h_separation", 32)
+	_reference_grid.add_theme_constant_override("v_separation", 2)
+	_controls_page.add_child(_reference_grid)
+	for binding in [
+		["Осмотреться", "Мышь"],
+		["Вернуть взгляд к столу", "W"],
+		["Выбрать или разыграть карту", "ЛКМ"],
+		["Добрать карту", "ЛКМ по колоде"],
+		["Завершить ход", "ЛКМ по звонку"],
+		["Рассмотреть карту", "Зажать ЛКМ на 0,35 с"],
+		["Открыть книгу", "ЛКМ по книге"],
+		["Листать страницы", "Колесо мыши"],
+		["Закрыть карту или книгу", "ПКМ"],
+		["Пауза", "Esc"],
+	]:
+		var action := _settings_label(binding[0], 22)
+		action.custom_minimum_size = Vector2(360.0, 27.0)
+		action.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+		action.add_theme_color_override("font_color", Color("#e4d7bd"))
+		_reference_grid.add_child(action)
+		var gesture := _settings_label(binding[1], 22)
+		gesture.custom_minimum_size = Vector2(240.0, 27.0)
+		gesture.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_reference_grid.add_child(gesture)
+	_sensitivity_slider = _add_setting(_controls_page, "Sensitivity", "Чувствительность мыши", 0.0, 100.0, 1.0, false)
+	_sound_page = VBoxContainer.new()
+	_sound_page.name = "SoundPage"
+	_sound_page.custom_minimum_size.y = 384.0
+	_sound_page.alignment = BoxContainer.ALIGNMENT_CENTER
+	_sound_page.add_theme_constant_override("separation", 32)
+	_settings_column.add_child(_sound_page)
+	_ambience_slider = _add_setting(_sound_page, "Ambience", "Фоновая музыка", 0.0, 1.0, 0.01)
+	_effects_slider = _add_setting(_sound_page, "Effects", "Эффекты", 0.0, 1.0, 0.01)
+	var page_height := maxf(_controls_page.get_combined_minimum_size().y, _sound_page.get_combined_minimum_size().y)
+	_controls_page.custom_minimum_size.y = page_height
+	_sound_page.custom_minimum_size.y = page_height
+	_settings_column.minimum_size_changed.connect(_position_column)
+	_settings_column.sort_children.connect(_position_column, CONNECT_DEFERRED)
+	_controls_page.sort_children.connect(_position_column, CONNECT_DEFERRED)
+	set_settings(1.0, 1.0, 1.0)
+	_show_settings_tab(0)
+	_settings_column.hide()
+
+
+func _settings_label(text: String, font_size: int) -> Label:
+	var label := Label.new()
+	label.text = text
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.add_theme_font_size_override("font_size", font_size)
+	label.add_theme_color_override("font_color", GOLD)
+	return label
+
+
+func _add_setting(parent: Control, node_name: String, text: String, minimum: float,
+		maximum: float, increment: float, display_percent: bool = true) -> EngravedSlider:
+	var row := VBoxContainer.new()
+	row.add_theme_constant_override("separation", 2)
+	parent.add_child(row)
+	var header := HBoxContainer.new()
+	row.add_child(header)
+	var label := _settings_label(text, 24)
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header.add_child(label)
+	var value_label := _settings_label("", 24)
+	value_label.custom_minimum_size.x = 80.0
+	value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	header.add_child(value_label)
+	var slider := EngravedSlider.new()
+	slider.name = node_name
+	slider.min_value = minimum
+	slider.max_value = maximum
+	slider.step = increment
+	slider.value_label = value_label
+	slider.display_percent = display_percent
+	row.add_child(slider)
+	slider.value_changed.connect(_on_settings_changed)
+	return slider
+
+
+func set_settings(sensitivity: float, ambience: float, effects: float) -> void:
+	_sensitivity_slider.set_value_no_signal(_sensitivity_to_slider(sensitivity))
+	_ambience_slider.set_value_no_signal(ambience)
+	_effects_slider.set_value_no_signal(effects)
+	for slider in [_sensitivity_slider, _ambience_slider, _effects_slider]:
+		slider.refresh()
+
+
+func _on_settings_changed(_value: float) -> void:
+	settings_changed.emit(_sensitivity_to_multiplier(_sensitivity_slider.value),
+			_ambience_slider.value, _effects_slider.value)
+
+
+func _sensitivity_to_multiplier(value: float) -> float:
+	if value <= 50.0:
+		return lerpf(0.25, 1.0, value / 50.0)
+	return lerpf(1.0, 2.0, (value - 50.0) / 50.0)
+
+
+func _sensitivity_to_slider(multiplier: float) -> float:
+	if multiplier <= 1.0:
+		return roundf((multiplier - 0.25) / 0.75 * 50.0)
+	return roundf(50.0 + (multiplier - 1.0) * 50.0)
+
+
+func _show_settings_tab(index: int) -> void:
+	_controls_tab.set_pressed_no_signal(index == 0)
+	_sound_tab.set_pressed_no_signal(index == 1)
+	_controls_tab._update_highlight()
+	_sound_tab._update_highlight()
+	_controls_page.visible = index == 0
+	_sound_page.visible = index == 1
+	var active: Array[Control] = [_controls_tab, _sound_tab]
+	if index == 0:
+		active.append(_sensitivity_slider)
+	else:
+		active.append(_ambience_slider)
+		active.append(_effects_slider)
+	active.append(_back_button)
+	for i in active.size():
+		var previous := active[i].get_path_to(active[posmod(i - 1, active.size())])
+		var next := active[i].get_path_to(active[(i + 1) % active.size()])
+		active[i].focus_previous = previous
+		active[i].focus_next = next
+		active[i].focus_neighbor_top = previous
+		active[i].focus_neighbor_bottom = next
+		if active[i] is HSlider:
+			active[i].focus_neighbor_left = NodePath(".")
+			active[i].focus_neighbor_right = NodePath(".")
+	_controls_tab.focus_neighbor_left = _controls_tab.get_path_to(_sound_tab)
+	_controls_tab.focus_neighbor_right = _controls_tab.get_path_to(_sound_tab)
+	_sound_tab.focus_neighbor_left = _sound_tab.get_path_to(_controls_tab)
+	_sound_tab.focus_neighbor_right = _sound_tab.get_path_to(_controls_tab)
+	for tab in [_controls_tab, _sound_tab]:
+		tab.focus_neighbor_top = tab.get_path_to(_back_button)
+		tab.focus_neighbor_bottom = tab.get_path_to(active[2])
+	_position_column()
+
+
+func _open_settings() -> void:
+	_settings_open = true
+	_column.hide()
+	_settings_column.show()
+	_configure_menu()
+	_show_settings_tab(0)
+	_controls_tab.grab_focus()
+
+
+func _close_settings() -> void:
+	_settings_open = false
+	_settings_column.hide()
+	_column.show()
+	_configure_menu()
+	_position_column()
+	settings_button.grab_focus()
+	settings_closed.emit()
+
+
+func _input(event: InputEvent) -> void:
+	if not visible or not _settings_open:
+		return
+	if event.is_action("pause") or event.is_action("ui_cancel"):
+		get_viewport().set_input_as_handled()
+		if event.is_pressed() and not event.is_echo():
+			_close_settings()
+
+
+func _unhandled_input(_event: InputEvent) -> void:
+	if visible and _settings_open:
+		get_viewport().set_input_as_handled()
