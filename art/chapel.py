@@ -20,7 +20,7 @@ import struct
 import sys
 
 import bpy
-from mathutils import Vector
+from mathutils import Quaternion, Vector
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +29,13 @@ TAU = math.tau
 BATCHES = {}
 MATERIALS = []
 FLAMES = []
+SOCKET_X = (-.390, -.130, .130, .390)
+SOCKET_Z = (-.180, .180)
+SOCKET_SIZE = (.235, .325)
+DECK_CENTRES = ((.650, .040), (.890, .040))
+CARD_SIZE = (.200, .290)
+# Flat seats for ritual_props.gd: centre X/Z and half-extents, including clearance.
+PROP_FOOTPRINTS = ((-.765, .190, .127, .127), (-.765, -.165, .140, .140))
 
 
 def xyz(p):
@@ -386,7 +393,7 @@ def settle_link(core, wire, normal, surface):
 
 def chain(name, points, mat, spacing=.074, wire=.009, end_names=None, frame_up=(0,1,0),
           minor=.032, major=.052, angles=None, surface=None, last_size=None,
-          first_size=None, first_angle=None, relax_angles=None):
+          first_size=None, first_angle=None, relax_angles=None, capsule=False, poses=None):
     """Uniform arc-length pitch and transported frames (default +/-45° planes).
 
     Fixed end eyes are part of the same topologically continuous chain, not
@@ -426,8 +433,35 @@ def chain(name, points, mat, spacing=.074, wire=.009, end_names=None, frame_up=(
         if i==0 and first_size:
             a,b,r = first_size
         normal = tangent.cross(plane)
-        core = [centre+tangent*a*math.cos(TAU*k/32)+
-                plane*b*math.sin(TAU*k/32) for k in range(32)]
+        if capsule:
+            # Round-ended forged eyes retain a broad opening in a compact outline.
+            core, h = [], a-b
+            for k in range(32):
+                s = (4*h+TAU*b)*k/32
+                if s < h:
+                    u,v = -s,b
+                elif s < h+math.pi*b:
+                    t = (s-h)/b+math.pi/2
+                    u,v = -h+b*math.cos(t),b*math.sin(t)
+                elif s < 3*h+math.pi*b:
+                    u,v = s-2*h-math.pi*b,-b
+                elif s < 3*h+TAU*b:
+                    t = (s-3*h-math.pi*b)/b-math.pi/2
+                    u,v = h+b*math.cos(t),b*math.sin(t)
+                else:
+                    u,v = 4*h+TAU*b-s,b
+                core.append(centre+tangent*u+plane*v)
+        else:
+            core = [centre+tangent*a*math.cos(TAU*k/32)+
+                    plane*b*math.sin(TAU*k/32) for k in range(32)]
+        if poses is not None:
+            yaw,twist,pitch = (math.radians(v) for v in poses[i])
+            axis = -tangent
+            across_axis = axis.cross(Vector((0,1,0))).normalized()
+            rotation = (Quaternion(Vector((0,1,0)),yaw) @
+                        Quaternion(across_axis,pitch) @ Quaternion(axis,twist))
+            core = [centre+rotation@(p-centre) for p in core]
+            normal = rotation@normal
         if surface is not None and i<intervals:
             core = settle_link(core,r,normal,surface)
         target = name
@@ -521,6 +555,22 @@ def glyph(cx, y, cz, scale=1, mat=None):
              (cx + b[0] * scale, y, cz + b[1] * scale), .0015 * scale, mat)
 
 
+def lane_engraving(cx):
+    """Flush brass cuts tie the two opposed sockets to the same witness mark."""
+    def cut(a, b, width=.0018):
+        length = math.hypot(b[0]-a[0], b[1]-a[1])
+        yaw = math.atan2(b[1]-a[1], b[0]-a[0])
+        centre = (cx+(a[0]+b[0])/2, .78002, (a[1]+b[1])/2)
+        box("Table_LaneEngraving", centre, (length, .00004, width+.002), INK, yaw=yaw)
+        box("Table_LaneBrass", (centre[0], .78015, centre[2]),
+            (length, .0002, width), BRASS, yaw=yaw)
+    diamond = [(0,-.011),(.013,0),(0,.011),(-.013,0),(0,-.011)]
+    for a,b in zip(diamond,diamond[1:]):
+        cut(a,b)
+    for side in (-1,1):
+        cut((side*.022,-.0075),(side*.022,.0075),.0014)
+
+
 def build_table():
     # Underside, apron and four heavy trestle legs.
     box("Table_Underframe", (0, .657, 0), (2.50, .14, 1.58), WOOD_DARK, .025)
@@ -532,12 +582,13 @@ def build_table():
     box("Table_Underframe", (0, .30, 0), (2.22, .13, .14), WOOD, .015)
     # Seven unequal-width planks; the cutouts are real openings in the top.
     # A shallow black, wood-sided floor sits 6 mm below the 0.78 m tabletop.
-    holes = [((x - .1175, x + .1175), (z - .1625, z + .1625))
-             for x in (-.29, 0, .29) for z in (-.20, .20)]
+    holes = [((x - SOCKET_SIZE[0]/2, x + SOCKET_SIZE[0]/2),
+              (z - SOCKET_SIZE[1]/2, z + SOCKET_SIZE[1]/2))
+             for x in SOCKET_X for z in SOCKET_Z]
     z_edges = [-.86, -.626, -.386, -.142, .102, .354, .612, .86]
     for board in range(7):
         lo, hi = z_edges[board], z_edges[board + 1]
-        # Rectangular subdivision preserves all six recesses without booleans.
+        # Rectangular subdivision preserves all eight recesses without booleans.
         cuts_x = sorted(set([-1.32, 1.32] + [v for h in holes for v in h[0]]))
         cuts_z = sorted(set([lo, hi] + [v for h in holes for v in h[1] if lo < v < hi]))
         for a, b in zip(cuts_x[:-1], cuts_x[1:]):
@@ -561,33 +612,65 @@ def build_table():
         box("Table_BevelledRim", (x, .737, 0), (.016, .075, 1.704), WOOD_LIGHT, .006)
     for idx, (hx, hz) in enumerate(holes):
         cx, cz = sum(hx)/2, sum(hz)/2
-        box("Table_RecessFloors", (cx, .768, cz), (.235, .012, .325), WOOD_DARK, .002)
+        box("Table_RecessFloors", (cx, .768, cz),
+            (SOCKET_SIZE[0], .012, SOCKET_SIZE[1]), WOOD_DARK, .002)
         # A thin inset brass/black keyline, no raised card rails.
         for z in (hz[0] + .003, hz[1] - .003):
             box("Table_RecessInlay", (cx, .7752, z), (.224, .0014, .0018), BRASS_DULL)
         for x in (hx[0] + .003, hx[1] - .003):
             box("Table_RecessInlay", (x, .7752, cz), (.0018, .0014, .314), BRASS_DULL)
-        # Distinct hand-cut registration nicks on the inner base of each socket.
-        for k in range(idx + 1):
-            box("Table_RecessInlay", (cx - .018 + k*.006, .7752, hz[1]-.016),
-                (.002, .0012, .009), INK)
+        # Bright, short mitred corners catch the fire without becoming card rails.
+        for sx in (-1,1):
+            for sz in (-1,1):
+                x, z = cx+sx*.110, cz+sz*.155
+                box("Table_RecessInlay", (x-sx*.009, .77525, z),
+                    (.020, .0015, .003), BRASS)
+                box("Table_RecessInlay", (x, .77525, z-sz*.011),
+                    (.003, .0015, .024), BRASS)
+        lane = idx//2
+        for k in range(lane+1):
+            box("Table_RecessInlay", (cx+(k-lane/2)*.006, .7752,
+                cz-math.copysign(.146,cz)), (.002, .0012, .009), BRASS)
+    for cx in SOCKET_X:
+        lane_engraving(cx)
     # Sparse scraped grain on top, excluding the quiet central playing field.
+    quiet = [(-.54,.54,-.37,.37)] + [
+        (cx-CARD_SIZE[0]/2-.008,cx+CARD_SIZE[0]/2+.008,
+         cz-CARD_SIZE[1]/2-.008,cz+CARD_SIZE[1]/2+.008)
+        for cx,cz in DECK_CENTRES] + [
+        (cx-hx,cx+hx,cz-hz,cz+hz) for cx,cz,hx,hz in PROP_FOOTPRINTS] + [
+        (-1.08, -.84, .31, .55)]  # Keep raised grain clear of the near-left candle and wax.
     for i in range(180):
         z = RNG.uniform(-.82, .82)
         x = RNG.uniform(-1.26, 1.20)
         length = RNG.uniform(.025, .24)
         if abs(z) < .54 and abs(x) < .61:
             continue
+        end = (min(1.28, x+length), .78065, z + RNG.uniform(-.002, .002))
+        width = RNG.uniform(.00035, .00105)
+        mat = RNG.choice([GRAIN, GRAIN, WOOD_LIGHT])
+        # Consume the original draws before clipping; candle wax and chapel stone
+        # must not change when a fibre is excluded from a newly reserved footprint.
+        if any(x-width < right and end[0]+width > left and
+               min(z,end[2])-width < front and max(z,end[2])+width > back
+               for left,right,back,front in quiet):
+            continue
         line("Table_HandInkedFibres", (x, .78055, z),
-             (min(1.28, x+length), .78065, z + RNG.uniform(-.002, .002)),
-             RNG.uniform(.00035, .00105), RNG.choice([GRAIN, GRAIN, WOOD_LIGHT]))
+             end, width, mat)
     for x, z, length in [(-1.1, .41, .32), (.73, .55, .4), (-.77, -.67, .42),
-                          (.69, -.48, .30), (-1.17, -.22, .24)]:
+                           (.69, -.48, .30), (-1.17, -.22, .24)]:
+        if any(x-.003 < right and x+length+.003 > left and
+               z-.006 < front and z+.012 > back for left,right,back,front in quiet):
+            continue
         points = [(x + length*t/7, .7808, z + math.sin(t*2.7)*.003) for t in range(8)]
         tube("Table_SplitGrain", points, .002, INK, sides=4)
         line("Table_SplitGrain", (x+length*.47,.7809,z),
              (x+length*.65,.7809,z+.009),.0011,INK)
     for x,z in [(.96,.49),(-.89,-.42),(-.69,.57),(1.18,-.25)]:
+        if any(x-.052 < right and x+.052 > left and
+               z-.013 < front and z+.013 > back
+               for left,right,back,front in quiet):
+            continue
         for r in range(4):
             points = []
             for k in range(20):
@@ -610,38 +693,37 @@ def build_table():
             for k in range(5):
                 xx, zz = x + sx*(.074-k*.012), z + sz*(.02+k*.012)
                 line("Table_EngravedSigns", (xx, .789, zz), (xx-sx*.022, .789, zz+sz*.011), .0012, INK)
-    # Two narrow decorative witness bands at the non-playing ends.
+    # Side witnesses stop short of the two runtime deck footprints.
     for x in (-.67, .67):
-        for z in (-.40, 0, .40):
+        for z in (-.40, .40):
             glyph(x, .782, z, .47)
     # Main candles have exact contractual flame positions.
-    candle((-.813, .780, -.12), .040, .185, .233)
+    candle((-.960, .780, .43), .040, .185, .233)
     candle((.857, .780, -.31), .037, .172, .156)
     # Melted puddles: asymmetrical, extremely low geometry, well outside cards.
-    for cx, cz in [(-.82, -.12), (.86, -.31)]:
+    for cx, cz in [(-.967, .43), (.86, -.31)]:
         for k in range(6):
             t = RNG.uniform(0, TAU)
             ellipsoid("Table_WaxSpills", (cx + math.cos(t)*.077, .783, cz+math.sin(t)*.068),
                       (.027, .003, .021), WAX_DARK, 9, 4)
-    # Deck, individually visible layered blank cards and an original stamped cover.
-    for i in range(11):
-        yaw = -.12 + RNG.uniform(-.035, .035)
-        box("Table_BlankCardDeck", (-.91+RNG.uniform(-.004,.004), .784+i*.0033, .40),
-            (.205, .0026, .29), PARCHMENT if i % 3 else PARCHMENT_DARK, .0011, yaw)
-    box("Table_DeckCover", (-.91, .822, .40), (.208, .006, .292), OXBLOOD, .002, -.12)
-    glyph(-.91, .827, .40, 1.2)
-    # Small ritual chalice in the far left corner.
-    lathe("Table_RitualBrass", (-1.03, .78, -.55), [
-        (.061, 0), (.064, .010), (.038, .022), (.015, .07),
-        (.014, .12), (.037, .137), (.056, .177), (.057, .20),
-        (.050, .20), (.048, .178), (.026, .15)], BRASS_DULL, 14)
+    # Reserve the retired prop's RNG span so unrelated chapel geometry and wax
+    # remain byte-for-byte stable; actual cards and both decks belong to runtime.
+    for _ in range(22):  # Eleven layers, one yaw and one lateral jitter each.
+        RNG.random()
     # A forged upright staple on two raised feet, not an inclined ring passing
     # through a plate. The plate's open front channel clears the first link.
     restraint_iron = material("Warm burnished restraint iron",(.16,.137,.111),.39,.76)
-    bar_radius = .008  # 16 mm forged bar, including the first and cuff-end rings.
+    bar_radius = .016  # 32 mm forged bar, including the first and cuff-end rings.
+    staple_half_width = .076
+    staple_rise = .015
+    # Seated rotations keep the small, thick eyes clear on the original course.
+    link_poses = [(10,30,0),(-25,-5,-15),(-15,10,10),(10,10,10),
+                  (10,0,-10),(30,-30,20),(20,0,-20),(-10,10,-20),
+                  (-10,20,0),(25,-20,10),(20,-20,0),(0,0,0)]
+    # Keep the original route and cuff height; individual links seat on the wood.
     rest_y = .78+.008+.036/math.sqrt(2)+.0005
-    course = [(.660,.287),(.665,.345),(.705,.405),(.725,.470),(.700,.540),
-              (.640,.605),(.550,.675),(.490,.740),(.470,.810),(.470,.890)]
+    course = [(.660,.593),(.665,.645),(.695,.690),(.700,.735),
+              (.660,.785),(.550,.835),(.470,.890)]
     from mathutils.bvhtree import BVHTree
     support_vertices,support_faces = [],[]
     for name in ("Table_SevenCutPlanks","Table_BevelledRim","Table_HandInkedFibres",
@@ -655,35 +737,40 @@ def build_table():
         # Millimetre-scale slack keeps the low edges clear of the geometric ink
         # strokes without lifting the metal away from its supporting wood.
         offset = Vector((-.012 if sx<0 else 0,0,.007))
+        anchor_shift = .306  # Axis z=.583; plate front z=.605, 7 mm before the seam.
         x = sx*.66+offset.x
-        outline = [(-.073,.201),(.073,.201),(.073,.292),(.018,.292),
-                   (.018,.235),(-.018,.235),(-.018,.292),(-.073,.292)]
-        inset = [(-.071,.203),(.071,.203),(.071,.290),(.020,.290),
-                 (.020,.233),(-.020,.233),(-.020,.290),(-.071,.290)]
-        vertices = [(x+dx,y,z+offset.z)
+        # A compact channel and smaller collars clear the thick eye and old rivets.
+        outline = [(-.092,.201),(.092,.201),(.092,.292),(.044,.292),
+                   (.044,.267),(.036,.267),(.036,.215),(-.036,.215),
+                   (-.036,.267),(-.044,.267),(-.044,.292),(-.092,.292)]
+        inset = [(-.090,.203),(.090,.203),(.090,.290),(.045,.290),
+                 (.045,.267),(.037,.267),(.037,.213),(-.037,.213),
+                 (-.037,.267),(-.045,.267),(-.045,.290),(-.090,.290)]
+        corners = len(outline)
+        vertices = [(x+dx,y,z+offset.z+anchor_shift)
                     for y,ring in ((.780,inset),(.782,outline),(.796,outline),(.798,inset))
                     for dx,z in ring]
-        faces = [tuple(reversed(range(8))),tuple(range(24,32))]
+        faces = [tuple(reversed(range(corners))),tuple(range(corners*3,corners*4))]
         for layer in range(3):
-            for i in range(8):
-                faces.append((layer*8+i,layer*8+(i+1)%8,
-                              (layer+1)*8+(i+1)%8,(layer+1)*8+i))
+            for i in range(corners):
+                faces.append((layer*corners+i,layer*corners+(i+1)%corners,
+                              (layer+1)*corners+(i+1)%corners,(layer+1)*corners+i))
         batch("Table_IronAnchors").add(vertices,faces,restraint_iron)
         for side in (-1,1):
             # Hollow collars sit ON the plate. Only the hidden leg end welds
             # into the bottom of its bore; no part of the arch enters the plate.
-            lathe("Table_IronAnchors",(x+side*.036,.798,.270+offset.z),
-                  [(.016,0),(.016,.003),(.0144,.006),(.0144,.020),
+            lathe("Table_IronAnchors",(x+side*staple_half_width,.798,.270+offset.z+anchor_shift),
+                  [(.012,0),(.012,.003),(.012,.006),(.012,.020),
                    (.0102,.020),(.0102,.011),(.001,.011)],restraint_iron,16)
-        arch = [(x-.036,.808,.270+offset.z)]
+        arch = [(x-staple_half_width,.808,.270+offset.z+anchor_shift)]
         for i in range(25):
             angle = math.pi*(1-i/24)
-            arch.append((x+.036*math.cos(angle),.826+.025*math.sin(angle),.270+offset.z))
-        arch.append((x+.036,.808,.270+offset.z))
+            arch.append((x+staple_half_width*math.cos(angle),.826+staple_rise*math.sin(angle),.270+offset.z+anchor_shift))
+        arch.append((x+staple_half_width,.808,.270+offset.z+anchor_shift))
         tube("Table_IronAnchors",arch,.009,restraint_iron,8,normal=(0,0,1))
         for dx in (-.060,.060):
             for z in (.213,.259):
-                lathe("Table_ShacklePins", (x+dx,.798,z+offset.z),
+                lathe("Table_ShacklePins", (x+dx,.798,z+offset.z+anchor_shift),
                       [(.0065,0),(.007,.003),(.0045,.006)], BRASS, 8)
         path = smooth_path([Vector((sx*cx,rest_y,cz))+offset for cx,cz in course])
         bend_radius = .170
@@ -693,13 +780,13 @@ def build_table():
                                 .890+bend_radius*math.sin(angle)))+offset)
         eye_y, cuff_z = rest_y-bend_radius-.070,.890+bend_radius+offset.z
         path.append(Vector((sx*.47+offset.x,eye_y,cuff_z)))
-        # Clearance comes from wider eyes/pitch and the broad edge turn, never
-        # from reducing the bar to a thin wire.
-        chain("Table_ForegroundChains",path,restraint_iron,spacing=.076,
-              wire=bar_radius,minor=.044,major=.060,angles=(sx*62,-sx*28),surface=surface,
-              first_size=(.046,.045,bar_radius),first_angle=sx*90,
+        # 144 x 112 mm outer eyes (formerly 136 x 104), with the full 32 mm bar.
+        chain("Table_ForegroundChains",path,restraint_iron,spacing=.0703,
+              wire=bar_radius,minor=.040,major=.056,angles=(sx*45,-sx*45),surface=surface,
+              first_size=(.054,.040,bar_radius),first_angle=sx*90,
               relax_angles=(.780,.930),
-              last_size=(.052,.036,bar_radius),
+              last_size=(.052,.036,bar_radius),capsule=True,
+              poses=[(-sx*yaw,-sx*twist,pitch) for yaw,twist,pitch in link_poses],
               end_names=("Table_ForegroundChains","Table_OpenShackles"))
         # Wide iron cuffs hang naturally below the near edge, with the same clear
         # openings as the links, broad bands, a hinge and brass-riveted lock face.
@@ -917,12 +1004,21 @@ def verify_glb(path):
               for p in gltf["meshes"][table_mesh]["primitives"]]
     assert abs(max(p["max"][1] for p in bounds)-.78) < .000001
     assert abs(min(p["min"][1] for p in bounds)-.69) < .000001
+    assert not {"Table_BlankCardDeck","Table_DeckCover"}.intersection(names)
+    assert "Table_RitualBrass" not in names, "The retired chalice is still exported"
+    assert all(SOCKET_SIZE[i] > CARD_SIZE[i] for i in (0,1))
     print("CHAPEL_VERIFIED",json.dumps({
         "bytes":len(data),"nodes":len(gltf["nodes"]),"meshes":len(gltf["meshes"]),
         "triangles":tris,"materials":len(gltf["materials"]),
         "embedded_images":len(gltf["images"]),"flame_markers":expected,
-        "table_top_y":.78,"socket_centres":[[x,z] for x in (-.29,0,.29) for z in (-.2,.2)],
-        "socket_size":[.235,.325]},ensure_ascii=False))
+        "table_top_y":.78,"socket_centres":[[x,z] for x in SOCKET_X for z in SOCKET_Z],
+        "socket_size":SOCKET_SIZE,"socket_floor_y":.774,
+        "pair_engraving_top_y":.78025,"deck_centres":DECK_CENTRES,
+        "card_size":CARD_SIZE,"instrument_seats":PROP_FOOTPRINTS,
+        "instrument_seat_y":.780,
+        "relief_top_y":{name:max(p[1] for p in BATCHES[name].vertices)
+                        for name in ("Table_HandInkedFibres","Table_SplitGrain",
+                                     "Table_EngravedSigns","Table_LaneBrass")}},ensure_ascii=False))
 
 
 def preview(path):
@@ -978,7 +1074,7 @@ def preview(path):
 
 def main():
     global WOOD, WOOD_LIGHT, WOOD_DARK, GRAIN, INK, BRASS, BRASS_DULL, IRON
-    global WAX, WAX_LIT, WAX_DARK, PARCHMENT, PARCHMENT_DARK, OXBLOOD
+    global WAX, WAX_LIT, WAX_DARK
     global MORTAR, STONES, TRIM_STONES
     if not bpy.app.background:
         raise RuntimeError("Run chapel.py in background Blender with --factory-startup; the open scene is not touched.")
@@ -997,9 +1093,6 @@ def main():
     WAX = material("Old beeswax",(.64,.48,.26),.8)
     WAX_LIT = material("Pale wax runs",(.76,.60,.36),.79)
     WAX_DARK = material("Scorched ochre wax",(.30,.19,.075),.91)
-    PARCHMENT = material("Blank parchment",(.65,.52,.33))
-    PARCHMENT_DARK = material("Deck aged edges",(.39,.29,.16))
-    OXBLOOD = material("Ox-blood lacquer",(.20,.035,.025),.6)
     MORTAR = material("Cold recessed mortar",(.048,.043,.039))
     STONES = [
         material("Painted sandstone",(.30,.27,.23),image=stone_image),
@@ -1016,13 +1109,49 @@ def main():
         assert all(math.isfinite(v) for p in obj.data.vertices for v in p.co)
         obj["original_art"] = "Obscura / Chapel of the Unnumbered"
     tabletop = bpy.data.objects["Table_SevenCutPlanks"]
-    for x in (-.29,0,.29):
-        for z in (-.20,.20):
-            hit, *_ = tabletop.ray_cast(Vector(xyz((x,2,z))),Vector((0,0,-1)))
-            assert not hit, "A socket has been closed by tabletop geometry"
-    for x,z in [(0,0),(.16,.2),(-.58,.1),(.58,.1),(-1.1,0),(1.1,0)]:
+    floors = bpy.data.objects["Table_RecessFloors"]
+    for x in SOCKET_X:
+        for z in SOCKET_Z:
+            for dx in (-SOCKET_SIZE[0]/2+.001,0,SOCKET_SIZE[0]/2-.001):
+                for dz in (-SOCKET_SIZE[1]/2+.001,0,SOCKET_SIZE[1]/2-.001):
+                    ray = Vector(xyz((x+dx,2,z+dz)))
+                    hit, *_ = tabletop.ray_cast(ray,Vector((0,0,-1)))
+                    assert not hit, "A socket has been closed by tabletop geometry"
+            hit,p,*_ = floors.ray_cast(Vector(xyz((x,2,z))),Vector((0,0,-1)))
+            assert hit and abs(p.z-.774) < .000001, "Socket floor violates contract"
+            # Both sides of every lip establish the actual .235 x .325 opening.
+            for axis,half in ((0,SOCKET_SIZE[0]/2),(2,SOCKET_SIZE[1]/2)):
+                for side in (-1,1):
+                    for inset in (-.0001,.0001):
+                        point = [x,2,z]
+                        point[axis] += side*(half+inset)
+                        hit,*_ = tabletop.ray_cast(Vector(xyz(point)),Vector((0,0,-1)))
+                        assert hit == (inset > 0), "Socket aperture violates contract"
+    for x,z in [(0,0),(-.26,-.18),(.26,.18),(-.58,.1),(.58,.1),(-1.1,0),(1.1,0)]:
         hit, p, *_ = tabletop.ray_cast(Vector(xyz((x,2,z))),Vector((0,0,-1)))
         assert hit and abs(p.z-.78) < .000001, "Table surface violates contract"
+    for name in ("Table_EngravedSigns","Table_HandInkedFibres","Table_SplitGrain",
+                 "Table_LaneEngraving","Table_LaneBrass"):
+        part = BATCHES[name]
+        for face in part.faces:
+            points = [part.vertices[i] for i in face]
+            for cx,cz in DECK_CENTRES:
+                overlap = (min(p[0] for p in points) < cx+CARD_SIZE[0]/2 and
+                           max(p[0] for p in points) > cx-CARD_SIZE[0]/2 and
+                           min(p[2] for p in points) < cz+CARD_SIZE[1]/2 and
+                           max(p[2] for p in points) > cz-CARD_SIZE[1]/2)
+                assert not overlap, "Table ornament enters a runtime deck footprint"
+            for cx,cz,hx,hz in PROP_FOOTPRINTS:
+                overlap = (min(p[0] for p in points) < cx+hx and
+                           max(p[0] for p in points) > cx-hx and
+                           min(p[2] for p in points) < cz+hz and
+                           max(p[2] for p in points) > cz-hz)
+                assert not overlap, "Raised grain or a mark enters an instrument seat"
+    for cx,cz,hx,hz in PROP_FOOTPRINTS:
+        for dx in (-hx,0,hx):
+            for dz in (-hz,0,hz):
+                hit,p,*_ = tabletop.ray_cast(Vector(xyz((cx+dx,2,cz+dz))),Vector((0,0,-1)))
+                assert hit and abs(p.z-.780) < .000001, "Instrument seat is not level"
     bpy.context.scene.unit_settings.system = next(
         i.identifier for i in bpy.context.scene.unit_settings.bl_rna.properties["system"].enum_items
         if i.identifier == "METRIC")
