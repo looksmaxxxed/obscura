@@ -1,5 +1,9 @@
 extends Node3D
 
+const ChapterMetal := preload("res://scripts/ritual_chapters.gd")
+const TableTravel := preload("res://scripts/card_table_view.gd")
+
+signal cue(action: String, point: Vector3)
 const BELL_POSITION := Vector3(-0.765, 0.78, 0.190)
 const SCALE_POSITION := Vector3(-0.765, 0.78, -0.165)
 const SCALE_SIZE := 1.38
@@ -115,6 +119,7 @@ const BELL_STRIKE := 0.075
 const BUTTON_REST := 0.155
 const BUTTON_TRAVEL := 0.028
 const SPRING_HEIGHT := 0.048
+const PLACEMENT_SETTLE_TEMPO := 1.225
 const PAN_FLOOR := -0.183
 const ARM_SPAN := 0.140
 const PIVOT_HEIGHT := 0.355
@@ -175,6 +180,19 @@ var _drop_count := 0
 var _landed := 0
 var _drop_side := 0
 var _drop_slot := 0
+var _stand: Node3D
+var _scale_lift := 3.0
+var _bell_lift := 3.0
+var _placement_active := false
+var _scale_weight := 1.0
+var _bell_weight := 1.0
+var _scale_settle := -1.0
+var _bell_settle := -1.0
+var _chapter := 0
+var _chapter_parts: Dictionary = {}
+var _weight_meshes: Dictionary = {}
+var _trim_base := BRASS_COLOR
+var _trim_warm := WARM_COLOR
 
 
 func setup(bell_kind: int, limit: int) -> void:
@@ -197,9 +215,12 @@ func setup(bell_kind: int, limit: int) -> void:
 	reset()
 
 
-func reset() -> void:
+func reset(balance: int = 0, player_damage: int = 0) -> void:
 	if not _built:
 		return
+	_placement_active = false
+	_scale_settle = -1.0
+	_bell_settle = -1.0
 	_bell_audio.stop()
 	for voice in _coin_audio:
 		voice.stop()
@@ -209,24 +230,98 @@ func reset() -> void:
 	_attention = 0.0
 	_ring_clock = RING_DURATION
 	_score_clock = SCORE_DURATION
-	_angle = 0.0
-	_angle_from = 0.0
-	_angle_to = 0.0
+	_angle = -clampf(float(balance) / float(_limit), -1.15, 1.15) * 0.24
+	_angle_from = _angle
+	_angle_to = _angle
 	_drop_count = 0
 	_landed = 0
 	_drop_side = 0
 	_drop_slot = 0
 	_falling.multimesh.instance_count = 0
 	for side in 2:
-		_pan_counts[side] = 0
-		_coin_cursor[side] = 0
-		_piles[side].multimesh.visible_instance_count = 0
-		_hangers[side].rotation = Vector3.ZERO
-	_beam.rotation = Vector3.ZERO
+		var damage := maxi(0, player_damage if side == 0 else player_damage - balance)
+		_pan_counts[side] = mini(damage, PAN_CAPACITY)
+		_coin_cursor[side] = damage % PAN_CAPACITY
+		for slot in _pan_counts[side]:
+			_piles[side].multimesh.set_instance_transform(slot, _coin_transform(slot))
+		_piles[side].multimesh.visible_instance_count = _pan_counts[side]
+		_hangers[side].rotation = Vector3(0.0, 0.0, -_angle)
+	_beam.rotation = Vector3(0.0, 0.0, _angle)
 	_dome.rotation = Vector3.ZERO
 	_pose_bell()
-	_bell_trim.albedo_color = BRASS_COLOR
+	_bell_trim.albedo_color = _trim_base
 	_bell_trim.emission_energy_multiplier = 0.0
+
+
+func set_chapter(chapter: int) -> void:
+	if not _built:
+		return
+	var next := clampi(chapter, 1, 3)
+	if _chapter == next:
+		return
+	for parts: Array in _chapter_parts.values():
+		for part: Node3D in parts:
+			part.hide()
+	ChapterMetal.palette(self, next)
+	if not _chapter_parts.has(next):
+		_chapter_parts[next] = ChapterMetal.build(self, next)
+	for part: Node3D in _chapter_parts[next]:
+		part.show()
+	if not _weight_meshes.has(next):
+		_weight_meshes[next] = ChapterMetal.weight_mesh(next)
+	for pile in _piles:
+		pile.multimesh.mesh = _weight_meshes[next]
+	_falling.multimesh.mesh = _weight_meshes[next]
+	_chapter = next
+
+
+func prepare_placement(camera: Camera3D, leaving: bool = false,
+		destination_camera: Transform3D = Transform3D.IDENTITY, destination_fov: float = 55.0) -> void:
+	# All score flights have landed before the done step. Their piled instances
+	# remain children of the pans and travel with the original loaded balance.
+	_placement_active = true
+	_scale_weight = 1.0 if leaving else 0.0
+	_bell_weight = _scale_weight
+	var stand_home := Transform3D(Basis(Vector3.UP, SCALE_YAW).scaled(Vector3.ONE * SCALE_SIZE), SCALE_POSITION)
+	var stand_bounds := global_transform * (stand_home * TableTravel.visual_bounds(_stand))
+	var bell_bounds := global_transform * (Transform3D(Basis.IDENTITY, BELL_POSITION) * TableTravel.visual_bounds(_bell))
+	_scale_lift = TableTravel.overhead_lift(stand_bounds, camera.global_transform, camera.fov)
+	_bell_lift = TableTravel.overhead_lift(bell_bounds, camera.global_transform, camera.fov)
+	if destination_camera != Transform3D.IDENTITY:
+		_scale_lift = maxf(_scale_lift, TableTravel.overhead_lift(stand_bounds, destination_camera, destination_fov))
+		_bell_lift = maxf(_bell_lift, TableTravel.overhead_lift(bell_bounds, destination_camera, destination_fov))
+
+
+func finish_placement() -> void:
+	_placement_active = false
+
+
+func place(balance_weight: float, bell_weight: float) -> void:
+	if not _built:
+		return
+	balance_weight = clampf(balance_weight, 0.0, 1.0)
+	bell_weight = clampf(bell_weight, 0.0, 1.0)
+	var scale_away := TableTravel.weighted(1.0 - balance_weight)
+	var bell_away := TableTravel.weighted(1.0 - bell_weight)
+	_stand.position = SCALE_POSITION + Vector3(0, _scale_lift * scale_away,
+			-0.035 * sin(PI * scale_away) * smoothstep(0.0, 0.35, scale_away))
+	_bell.position = BELL_POSITION + Vector3(0, _bell_lift * bell_away,
+			0.035 * sin(PI * bell_away) * smoothstep(0.0, 0.35, bell_away))
+	# The one fixed bell target is only enabled after the instrument has landed.
+	_bell_target.collision_layer = 2 if bell_weight >= 1.0 else 0
+	if _placement_active:
+		if _scale_weight >= 1.0 and balance_weight < 1.0:
+			cue.emit("scale_lift", _stand.global_position)
+		if _bell_weight >= 1.0 and bell_weight < 1.0:
+			cue.emit("bell_lift", _bell.global_position)
+		if _scale_weight < 1.0 and balance_weight >= 1.0:
+			_scale_settle = 0.0
+			cue.emit("scale_land", _stand.global_position)
+		if _bell_weight < 1.0 and bell_weight >= 1.0:
+			_bell_settle = 0.0
+			cue.emit("bell_land", _bell.global_position)
+	_scale_weight = balance_weight
+	_bell_weight = bell_weight
 
 
 func ring() -> void:
@@ -275,7 +370,7 @@ func animate(delta: float, available: bool, hovered: bool) -> void:
 	var step := maxf(delta, 0.0)
 	var attention := (1.0 if hovered else 0.24) if available else 0.0
 	_attention = lerpf(_attention, attention, 1.0 - exp(-step * 15.0))
-	_bell_trim.albedo_color = BRASS_COLOR.lerp(WARM_COLOR, _attention)
+	_bell_trim.albedo_color = _trim_base.lerp(_trim_warm, _attention)
 	_bell_trim.emission_energy_multiplier = 0.16 * _attention
 	_ring_clock = minf(_ring_clock + step, RING_DURATION)
 	_pose_bell()
@@ -291,6 +386,14 @@ func animate(delta: float, available: bool, hovered: bool) -> void:
 		var sway := impulse * (0.075 if side == _drop_side else -0.030)
 		# Counter-rotation keeps the suspended pans level under the moving beam.
 		_hangers[side].rotation.z = -_angle + sway
+	if _scale_settle >= 0.0:
+		_scale_settle += step / PLACEMENT_SETTLE_TEMPO
+		var residue := sin(_scale_settle * 13.0) * exp(-_scale_settle * 4.5) * 0.045
+		for side in 2:
+			_hangers[side].rotation.x = residue * (1.0 if side == 0 else -0.72)
+	if _bell_settle >= 0.0:
+		_bell_settle += step / PLACEMENT_SETTLE_TEMPO
+		_dome.rotation.x = sin(_bell_settle * 19.0) * exp(-_bell_settle * 7.0) * 0.022
 	_animate_coins()
 
 
@@ -416,6 +519,7 @@ func _dome_point(profile: Array[Vector2], height: float, theta: float, outset: f
 
 func _build_scale() -> void:
 	var stand := _node(self, "WitnessBalance", SCALE_POSITION)
+	_stand = stand
 	stand.scale = Vector3.ONE * SCALE_SIZE
 	stand.rotation.y = SCALE_YAW
 	_lathe(stand, [
@@ -434,7 +538,6 @@ func _build_scale() -> void:
 		var theta := TAU * float(i) / 8.0
 		_rod(stand, Vector3(cos(theta) * 0.025, 0.085, sin(theta) * 0.025),
 				Vector3(cos(theta) * 0.021, 0.287, sin(theta) * 0.021), 0.0022, _edge)
-	_profile_seal(stand, stand_profile, 0.055, PI * 0.5, 0.025, 0.005, 0.006)
 	for x: float in [-0.012, 0.012]:
 		_rod(stand, Vector3(x, 0.241, 0.010), Vector3(x, 0.241, 0.038), 0.0028, _iron)
 	_seal(stand, Vector3(0.0, 0.241, 0.038), 0.055)
@@ -488,7 +591,8 @@ func _build_scale() -> void:
 		var size := 0.015 if absi(mark) == _limit or mark == 0 else 0.009
 		_rod(stand, point, point + Vector3(sin(angle), -cos(angle), 0.0) * size,
 				0.0014, _edge)
-	var coin_mesh := _coin_mesh()
+	var coin_mesh := ChapterMetal.weight_mesh(1)
+	_weight_meshes[1] = coin_mesh
 	for side in 2:
 		var x := ARM_SPAN if side == 0 else -ARM_SPAN
 		var hanger := _node(_beam, "PlayerPan" if side == 0 else "WardenPan", Vector3(x, 0.0, 0.0))
@@ -526,13 +630,13 @@ func _build_scale() -> void:
 			_rod(hanger, Vector3(cos(theta) * 0.072, -0.162, sin(theta) * 0.072),
 					Vector3(cos(theta + 0.09) * 0.073, -0.155, sin(theta + 0.09) * 0.073),
 					0.0011, _engraving)
-		var pile := _instances(hanger, coin_mesh, PAN_CAPACITY, "CarvedSoulMasks")
+		var pile := _instances(hanger, coin_mesh, PAN_CAPACITY, "ChapterWeights")
 		pile.multimesh.custom_aabb = AABB(Vector3(-0.075, -0.20, -0.075), Vector3(0.15, 0.18, 0.15))
 		_piles.append(pile)
 		_bake(hanger)
 	_bake(_beam)
 	_bake(stand)
-	_falling = _instances(self, coin_mesh, 0, "FallingSouls")
+	_falling = _instances(self, coin_mesh, 0, "FallingChapterWeights")
 	_falling.multimesh.custom_aabb = _fall_bounds(0)
 
 
@@ -608,7 +712,7 @@ func _animate_coins() -> void:
 		var tumble := Basis(Vector3.RIGHT, spin * 0.95)
 		pose.basis = pose.basis * tumble * Basis(Vector3.UP, spin * 4.1)
 		_falling.multimesh.set_instance_transform(i, pose)
-	# First contact owns the count and sound; the stored rigid mask rebounds in
+	# First contact owns the count and sound; the stored rigid weight rebounds in
 	# its own seat, then rests face up. No duplicate falling/piled instances.
 	for i in _landed:
 		var delay := DROP_SPREAD * float(i) / float(maxi(_drop_count - 1, 1))
@@ -1038,156 +1142,3 @@ func _instances(parent: Node3D, mesh: Mesh, count: int, label: String) -> MultiM
 	node.multimesh = instances
 	parent.add_child(node)
 	return node
-
-
-func _coin_mesh() -> ArrayMesh:
-	# A solid cranial vault with real subtractive sockets, cheek arches,
-	# a separate mandibular outline and ten modeled teeth. No relief sheets.
-	var mesh := ArrayMesh.new()
-	var size := Vector3i(31, 36, 32)
-	var slice := size.x * size.y
-	var points := PackedVector3Array()
-	var values := PackedFloat32Array()
-	points.resize(slice * size.z)
-	values.resize(points.size())
-	for z in size.z:
-		for y in size.y:
-			for x in size.x:
-				var index := x + size.x * y + slice * z
-				var point := Vector3(-0.015, -0.018, -0.016) + Vector3(x, y, z) * 0.001
-				points[index] = point
-				values[index] = _skull_distance(point)
-	var vertices := PackedVector3Array()
-	var normals := PackedVector3Array()
-	var colors := PackedColorArray()
-	var indices := PackedInt32Array()
-	var edges: Dictionary[Vector2i, int] = {}
-	var tetrahedra := [
-		[0, 5, 1, 6], [0, 1, 2, 6], [0, 2, 3, 6],
-		[0, 3, 7, 6], [0, 7, 4, 6], [0, 4, 5, 6],
-	]
-	for z in size.z - 1:
-		for y in size.y - 1:
-			for x in size.x - 1:
-				var a := x + size.x * y + slice * z
-				var cell := PackedInt32Array([a, a + 1, a + size.x + 1, a + size.x,
-						a + slice, a + slice + 1, a + slice + size.x + 1, a + slice + size.x])
-				var negative := 0
-				for index in cell:
-					if values[index] < 0.0:
-						negative += 1
-				if negative == 0 or negative == 8:
-					continue
-				for tetra: Array in tetrahedra:
-					var inside := PackedInt32Array()
-					var outside := PackedInt32Array()
-					for corner: int in tetra:
-						var index := cell[corner]
-						if values[index] < 0.0:
-							inside.append(index)
-						else:
-							outside.append(index)
-					if inside.is_empty() or outside.is_empty():
-						continue
-					if inside.size() == 1 or outside.size() == 1:
-						var one := inside[0] if inside.size() == 1 else outside[0]
-						var rest := outside if inside.size() == 1 else inside
-						var tri := PackedInt32Array()
-						for other in rest:
-							tri.append(_skull_edge(one, other, points, values, vertices, edges))
-						_skull_triangle(tri[0], tri[1], tri[2], points[inside[0]], vertices, indices)
-					else:
-						var ac := _skull_edge(inside[0], outside[0], points, values, vertices, edges)
-						var ad := _skull_edge(inside[0], outside[1], points, values, vertices, edges)
-						var bc := _skull_edge(inside[1], outside[0], points, values, vertices, edges)
-						var bd := _skull_edge(inside[1], outside[1], points, values, vertices, edges)
-						_skull_triangle(ac, ad, bc, points[inside[0]], vertices, indices)
-						_skull_triangle(ad, bd, bc, points[inside[0]], vertices, indices)
-	for point in vertices:
-		var epsilon := 0.00015
-		var normal := Vector3(
-				_skull_distance(point + Vector3(epsilon, 0, 0)) - _skull_distance(point - Vector3(epsilon, 0, 0)),
-				_skull_distance(point + Vector3(0, epsilon, 0)) - _skull_distance(point - Vector3(0, epsilon, 0)),
-				_skull_distance(point + Vector3(0, 0, epsilon)) - _skull_distance(point - Vector3(0, 0, epsilon)))
-		normals.append(normal.normalized())
-		var cavities := _skull_sockets(point)
-		var recess := 1.0 - smoothstep(0.00015, 0.0010, minf(absf(cavities.x), absf(cavities.y)))
-		recess *= 1.0 - smoothstep(0.008, 0.0117, point.z)
-		var shade := lerpf(0.90 + 0.025 * sin(point.x * 1831.0 + point.y * 981.0), 0.035, recess)
-		colors.append(Color(shade, shade * 0.985, shade * 0.94))
-	_surface(mesh, vertices, normals, indices, _metal(Color("#ead9b5"), 0.84, 0.0), colors)
-	return mesh
-
-
-func _skull_edge(a: int, b: int, points: PackedVector3Array, values: PackedFloat32Array,
-		vertices: PackedVector3Array, edges: Dictionary[Vector2i, int]) -> int:
-	var key := Vector2i(mini(a, b), maxi(a, b))
-	if edges.has(key):
-		return edges[key]
-	var index := vertices.size()
-	vertices.append(points[a].lerp(points[b], values[a] / (values[a] - values[b])))
-	edges[key] = index
-	return index
-
-
-func _skull_triangle(a: int, b: int, c: int, inside: Vector3,
-		vertices: PackedVector3Array, indices: PackedInt32Array) -> void:
-	# Godot's clockwise front faces point inward under the ordinary cross product.
-	var normal := (vertices[b] - vertices[a]).cross(vertices[c] - vertices[a])
-	indices.append_array(PackedInt32Array([a, b, c] if normal.dot(inside - vertices[a]) > 0.0 else [a, c, b]))
-
-
-func _skull_ellipsoid(point: Vector3, centre: Vector3, radii: Vector3) -> float:
-	var q := (point - centre) / radii
-	var k0 := q.length()
-	var k1 := (q / radii).length()
-	return k0 * (k0 - 1.0) / k1 if k1 > 0.0000000001 else -minf(radii.x, minf(radii.y, radii.z))
-
-
-func _skull_capsule(point: Vector3, a: Vector3, b: Vector3, radius: float) -> float:
-	var direction := b - a
-	var t := clampf((point - a).dot(direction) / direction.length_squared(), 0.0, 1.0)
-	return (point - a - direction * t).length() - radius
-
-
-func _skull_blend(a: float, b: float, width: float) -> float:
-	var h := maxf(width - absf(a - b), 0.0) / width
-	return minf(a, b) - h * h * width * 0.25
-
-
-func _skull_sockets(point: Vector3) -> Vector2:
-	var eyes := INF
-	for side: float in [-1.0, 1.0]:
-		eyes = minf(eyes, _skull_ellipsoid(point, Vector3(side * 0.0054, 0.0016, 0.0110),
-				Vector3(0.0041, 0.0042, 0.0065)))
-	var nose := maxf(absf(point.x) * 0.92 + (point.y + 0.0040) * 0.39 - 0.0014,
-			maxf(-0.0070 - point.y, maxf(point.y + 0.0018, absf(point.z - 0.0110) - 0.0060)))
-	return Vector2(eyes, nose)
-
-
-func _skull_distance(point: Vector3) -> float:
-	var value := _skull_ellipsoid(point, Vector3(0, 0.0040, -0.0012), Vector3(0.0128, 0.0122, 0.0133))
-	for side: float in [-1.0, 1.0]:
-		var cheek := _skull_ellipsoid(point, Vector3(side * 0.0097, -0.0036, 0.0070),
-				Vector3(0.0036, 0.0038, 0.0055))
-		value = _skull_blend(value, cheek, 0.0012)
-		value = _skull_blend(value, _skull_capsule(point, Vector3(side * 0.0087, -0.0030, 0.0015),
-				Vector3(side * 0.0078, -0.0122, 0.0045), 0.0017), 0.0010)
-		value = _skull_blend(value, _skull_capsule(point, Vector3(side * 0.0078, -0.0122, 0.0045),
-				Vector3(side * 0.0044, -0.0141, 0.0092), 0.00155), 0.0008)
-		value = _skull_blend(value, _skull_capsule(point, Vector3(side * 0.0044, -0.0141, 0.0092),
-				Vector3(0, -0.0145, 0.0104), 0.00155), 0.0008)
-	value = _skull_blend(value, _skull_ellipsoid(point, Vector3(0, -0.0073, 0.0083),
-			Vector3(0.0081, 0.0020, 0.0044)), 0.0009)
-	var cavities := _skull_sockets(point)
-	value = maxf(value, maxf(-cavities.x, -cavities.y))
-	for side: float in [-1.0, 1.0]:
-		for tooth in 3:
-			value = minf(value, _skull_ellipsoid(point,
-					Vector3(side * (0.0011 + tooth * 0.0022), -0.0097, 0.0115 - tooth * tooth * 0.00024),
-					Vector3(0.00083, 0.00175, 0.00125)))
-		for tooth in 2:
-			value = minf(value, _skull_ellipsoid(point,
-					Vector3(side * (0.00105 + tooth * 0.0021), -0.01235, 0.0110 - tooth * 0.0003),
-					Vector3(0.00078, 0.00115, 0.00115)))
-	return value

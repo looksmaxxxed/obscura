@@ -2,6 +2,7 @@ extends Node3D
 
 const CardTable := preload("res://scripts/card_table.gd")
 const CardMotion := preload("res://scripts/card_motion.gd")
+const HostVoice := preload("res://scripts/host_voice.gd")
 const SAMPLE_RATE := 22050
 const VARIATIONS := 3
 # Seconds, body Hz, downward sweep, body/grain/air levels, decay, pulse Hz, attack.
@@ -37,14 +38,38 @@ const SYNTH_IDS := {
 	"scuttle": 12, "earth": 13, "unfold": 14, "intercept": 15,
 	"arrival": 16, "resonate": 17, "burn": 19, "dust": 20,
 }
+# Independent seed space: adding ritual/UI textures never renumbers combat noise.
+# Seed, seconds, modal Hz, sweep, body/grain/air, decay, pulse Hz, attack.
+const RITUAL_TEXTURES := {
+	"bone_step": [1, 0.115, 1240.0, 330.0, 0.26, 0.22, 0.08, 48.0, 0.0, 0.0015],
+	"brass_sole": [2, 0.19, 960.0, -170.0, 0.10, 0.28, 0.08, 21.0, 35.0, 0.009],
+	"roller": [3, 0.39, 136.0, 25.0, 0.13, 0.56, 0.17, 7.0, 31.0, 0.022],
+	"seal_tick": [4, 0.095, 820.0, 200.0, 0.29, 0.31, 0.13, 53.0, 0.0, 0.0015],
+	"iron_seat": [5, 0.49, 480.0, 15.0, 0.45, 0.12, 0.04, 10.0, 0.0, 0.002],
+	"cloth_fold": [6, 0.48, 0.0, 0.0, 0.0, 0.58, 0.22, 5.8, 17.0, 0.045],
+	"candle_out": [7, 0.32, 0.0, 0.0, 0.0, 0.59, 0.38, 13.0, 38.0, 0.008],
+	"candle_in": [8, 0.36, 380.0, 0.0, 0.02, 0.47, 0.20, 7.0, 23.0, 0.009],
+	"ritual_win": [9, 0.78, 620.0, -90.0, 0.26, 0.045, 0.025, 5.0, 0.0, 0.025],
+	"ritual_lose": [10, 0.83, 185.0, 110.0, 0.36, 0.25, 0.075, 5.0, 0.0, 0.013],
+	"ui_focus": [11, 0.06, 1250.0, 80.0, 0.13, 0.21, 0.07, 80.0, 0.0, 0.0015],
+	"ui_confirm": [12, 0.14, 740.0, 160.0, 0.24, 0.28, 0.09, 34.0, 0.0, 0.002],
+	"ui_back": [13, 0.16, 420.0, 240.0, 0.18, 0.29, 0.07, 28.0, 0.0, 0.002],
+	"ui_slider": [14, 0.055, 1850.0, 0.0, 0.075, 0.24, 0.045, 85.0, 0.0, 0.0015],
+	"metal_carry": [15, 0.42, 560.0, -85.0, 0.18, 0.43, 0.065, 6.5, 23.0, 0.024],
+	"chain_carry": [16, 0.55, 1730.0, 230.0, 0.13, 0.55, 0.06, 7.0, 39.0, 0.007],
+	"rear_step": [17, 0.30, 82.0, 35.0, 0.38, 0.65, 0.025, 15.0, 0.0, 0.006],
+	"rear_blow": [18, 0.24, 58.0, 36.0, 0.65, 0.48, 0.02, 22.0, 0.0, 0.003],
+	"desk_knock": [19, 0.35, 185.0, 46.0, 0.48, 0.35, 0.025, 16.0, 0.0, 0.004],
+}
 # Kenney Vleugels (Kenney.nl), CC0 1.0:
 # https://kenney.nl/assets/casino-audio (1.1): card-slide-1/3/6, card-fan-1/2.
 # https://kenney.nl/assets/rpg-audio: bookFlip1/2/3 (no creak or bookOpen).
+# Existing skull_land excerpts: die-throw-1/2/3/4 + metalClick, reused unchanged.
 # Open/close: recorded paper only, 0.72/0.58 s; no bass/metal/tonal layers.
 # License: https://creativecommons.org/publicdomain/zero/1.0/
 # Edits: selected non-clipped excerpts, mono/44.1 kHz PCM, gentle HP/LP,
 # fades, paper transient control, matched levels and layered original foley.
-# No change to other cues, combat seeds, voice allocation, events or limiter.
+# The book keeps these unlayered, paper-only recordings and its original gains.
 const FOLEY := {
 	"browse": [
 		preload("res://assets/audio/foley/card_browse_1.wav"),
@@ -62,14 +87,25 @@ const FOLEY := {
 		preload("res://assets/audio/foley/book_turn_2.wav"),
 		preload("res://assets/audio/foley/book_turn_3.wav"),
 	],
+	"pilgrim_land": [
+		preload("res://assets/audio/foley/skull_land_1.wav"),
+		preload("res://assets/audio/foley/skull_land_2.wav"),
+		preload("res://assets/audio/foley/skull_land_3.wav"),
+		preload("res://assets/audio/foley/skull_land_4.wav"),
+	],
 }
 
 var mix_bus: StringName
 var effects_bus: StringName
 var _sounds: Dictionary = {}
 var _voices: Array[AudioStreamPlayer3D] = []
+var _menu_voices: Array[AudioStreamPlayer] = []
 var _rng := RandomNumberGenerator.new()
 var _last_variant: Dictionary = {}
+var _ritual_times: Dictionary = {}
+var _menu_times: Dictionary = {}
+var _host_cooldown := 0.0
+var _host_recent := 1.0
 
 
 func _ready() -> void:
@@ -95,6 +131,15 @@ func _ready() -> void:
 		for variant in VARIATIONS:
 			variants.append(_synthesize(texture, variant))
 		_sounds[texture] = variants
+	for foe: String in HostVoice.KINDS:
+		for kind: String in HostVoice.KINDS[foe]:
+			_build_vocal(foe, kind)
+	_build_vocal("cantor", "breath")
+	for texture: String in RITUAL_TEXTURES:
+		var variants: Array[AudioStreamWAV] = []
+		for variant in VARIATIONS:
+			variants.append(_synthesize_ritual(texture, variant))
+		_sounds[texture] = variants
 
 
 func route_props(props: Node) -> void:
@@ -110,25 +155,83 @@ func set_effects_volume(volume: float) -> void:
 	AudioServer.set_bus_mute(index, volume == 0.0)
 
 
+func _build_vocal(foe: String, kind: String) -> void:
+	var variants: Array[AudioStreamWAV] = []
+	for variant in VARIATIONS:
+		var samples := HostVoice.samples(foe, kind, variant)
+		var peak := 0.001
+		for value in samples:
+			peak = maxf(peak, absf(value))
+		# Match quiet vocal peaks independently of the unnormalised tract gain.
+		for index in samples.size():
+			samples[index] *= 0.66 / peak
+		variants.append(_pack_pcm(samples, 0.66, 0.66))
+	_sounds["voice_%s_%s" % [foe, kind]] = variants
+
+
+func advance_voices(delta: float) -> void:
+	# Called only by chapel's unpaused clock; wall time cannot expire a pause.
+	_host_cooldown = maxf(0.0, _host_cooldown - delta)
+	_host_recent += delta
+
+
+func host_reaction(foe: String, action: String, point: Vector3) -> void:
+	if not HostVoice.KINDS.has(foe) or get_tree().paused:
+		return
+	var defeat := action == "host_lost"
+	if (_host_cooldown > 0.0 and not defeat) or _host_recent < 0.95:
+		return
+	if action == "gesture" and _rng.randf() > 0.55:
+		return
+	if action == "balance" and _rng.randf() > 0.28:
+		return
+	var kind: String = HostVoice.KINDS[foe][0]
+	if foe == "cantor" and action in ["sacrifice", "bell"]:
+		kind = "inhale"
+	elif foe == "sexton" and action in ["heavy_attack", "host_lost", "effort"]:
+		kind = "rasp"
+	elif foe == "warden" and ((defeat and _rng.randf() < 0.35) \
+			or (action == "heavy_attack" and _rng.randf() < 0.10)):
+		kind = "cry"
+	var gain := -17.0 if action == "wake" else (-13.5 if kind == "cry" else -15.0)
+	_play("voice_%s_%s" % [foe, kind], to_local(point), gain)
+	_host_recent = 0.0
+	_host_cooldown = _rng.randf_range(3.8, 6.2)
+
+
+func journey(action: String, point: Vector3) -> void:
+	match action:
+		"step":
+			_play("rear_step", to_local(point), -20.0)
+		"blow":
+			_play("rear_blow", to_local(point), -18.0)
+		"desk":
+			_play("desk_knock", to_local(point), -20.0)
+		"wake":
+			_play("voice_cantor_breath", to_local(point), -23.0, 1.06)
+
+
 func begin_step(step: CardTable.Step, defender_id: String) -> void:
 	var point := _point(step.enemy, step.lane)
+	var mechanic := CardTable.mechanic(step.card_id)
+	var defender := CardTable.mechanic(defender_id)
 	match step.kind:
 		"hit":
 			var texture := "swish"
-			if step.card_id in ["executioner", "stone_guardian"]:
+			if mechanic in ["executioner", "stone_guardian"]:
 				texture = "heave"
 			elif CardTable.flies(step.card_id):
 				texture = "wing"
-			elif step.card_id in ["faceless", "dead_choir", "lost_soul", "mourner"]:
+			elif mechanic in ["faceless", "dead_choir", "lost_soul", "mourner"]:
 				texture = "whisper"
 			# The movement's duration follows impact_at even for heavy/airborne attacks.
 			var duration: float = TEXTURES[texture][0]
 			var rate := duration / (CardMotion.impact_at(step) + 0.06)
 			_play(texture, point, -14.0, rate)
-			if not step.direct and defender_id == "blind_monk" and CardTable.flies(step.card_id):
+			if not step.direct and defender == "blind_monk" and CardTable.flies(step.card_id):
 				_play("whisper", _point(not step.enemy, step.target_lane), -20.0, 1.3)
 		"move":
-			var texture := "scrape" if step.card_id == "stone_guardian" else "scuttle"
+			var texture := "scrape" if mechanic == "stone_guardian" else "scuttle"
 			var duration: float = TEXTURES[texture][0]
 			_play(texture, point.lerp(_point(step.enemy, step.target_lane), 0.5),
 					-12.0, duration / CardMotion.duration(step))
@@ -152,15 +255,17 @@ func impact_step(step: CardTable.Step, defender_id: String) -> void:
 		return
 	if step.kind != "hit":
 		return
+	var mechanic := CardTable.mechanic(step.card_id)
+	var defender := CardTable.mechanic(defender_id)
 	var target := _point(not step.enemy, step.target_lane)
-	var heavy := step.card_id in ["executioner", "stone_guardian"]
+	var heavy := mechanic in ["executioner", "stone_guardian"]
 	_play("heavy" if heavy else "impact", target, -10.0 if heavy else -12.0,
 			CardMotion.pitch(step.card_id))
-	if step.card_id in ["bell_ringer", "dead_choir", "fallen_saint"]:
+	if mechanic in ["bell_ringer", "dead_choir", "fallen_saint"]:
 		_play("resonate", source, -21.0, CardMotion.pitch(step.card_id))
 	if step.direct:
 		return
-	if defender_id == "blind_monk" and CardTable.flies(step.card_id):
+	if defender == "blind_monk" and CardTable.flies(step.card_id):
 		_play("intercept", target + Vector3.UP * 0.15, -16.0)
 	_play("wound", target, -15.0)
 	if step.killed:
@@ -199,6 +304,135 @@ func book_sound(action: String, point: Vector3) -> void:
 			_play("book_close", point, -19.0)
 
 
+func ritual(action: String, point: Vector3 = Vector3(0, 0.87, 0)) -> void:
+	# The route supplies world coordinates; combat's existing local API is unchanged.
+	point = to_local(point)
+	if action in ["map_hover", "reward_hover", "skip_hover"]:
+		if _allow(_ritual_times, "hover", 85):
+			_play("ui_focus", point, -28.0, 0.88 if action == "skip_hover" else 1.0)
+		return
+	if action == "step" and not _allow(_ritual_times, "step", 90):
+		return
+	match action:
+		"map_open":
+			_play("book_open", point, -20.0, 0.94)
+			_play("roller", point, -27.0, 0.92)
+		"map_close":
+			_play("book_close", point, -20.0, 1.05)
+			_play("roller", point, -26.0, 1.14)
+		"map_zoom":
+			_play("cloth_fold", point, -27.0, 1.45)
+		"map_back":
+			_play("browse", point, -26.0, 0.88)
+		"choose":
+			_play("seal_tick", point, -18.0, 0.92)
+		"step":
+			_play("bone_step", point, -15.5)
+			_play("brass_sole", point, -22.5)
+		"land":
+			_play("pilgrim_land", point, -19.0)
+			_play("brass_sole", point, -24.0, 0.84)
+		"reward_open":
+			_play("book_turn", point, -21.0, 0.90)
+			_play("cloth_fold", point, -27.0, 1.1)
+		"take":
+			_play("browse", point, -18.0, 0.94)
+			_play("seal_tick", point, -26.0, 1.15)
+		"skip":
+			_play("book_turn", point, -24.0, 1.16)
+			_play("cloth_fold", point, -28.0, 1.25)
+		"scale_lift":
+			_play("metal_carry", point, -23.0, 0.50)
+			_play("chain_carry", point, -25.0, 0.64)
+		"scale_land":
+			_play("iron_seat", point, -22.0, 0.71)
+			_play("chain_carry", point, -27.0, 0.95)
+		"bell_lift":
+			_play("metal_carry", point, -25.0, 0.51)
+		"bell_land":
+			_play("iron_seat", point, -24.0, 1.16)
+			_play("brass_sole", point, -31.0, 1.3)
+		"deck_lift":
+			_play("book_turn", point, -22.0, 0.83)
+			_play("cloth_fold", point, -28.0, 1.18)
+		"deck_land":
+			_play("browse", point, -18.0, 0.76)
+			_play("seal_tick", point, -29.0, 0.72)
+		"card_lift":
+			_play("browse", point, -22.0, 1.25)
+		"card_land":
+			_play("browse", point, -25.0, 0.94)
+			_play("seal_tick", point, -33.0, 0.86)
+		"card_stack":
+			_play("browse", point, -23.0, 0.78)
+		"refuse":
+			_play("seal_tick", point, -25.0, 0.64)
+		"extinguish":
+			_play("candle_out", point, -19.0)
+		"relight":
+			_play("candle_in", point, -20.0)
+		"win":
+			_play("ritual_win", point, -21.0)
+		"lose":
+			_play("ritual_lose", point, -22.0)
+		"chapter":
+			_play("book_open", point, -23.0, 0.90)
+			_play("cloth_fold", point, -26.0, 0.82)
+			_play("iron_seat", point, -29.0, 0.59)
+		"center":
+			_play("cloth_fold", point, -29.0, 1.7)
+
+
+func menu(action: String) -> void:
+	# A separate non-positional ALWAYS pool survives pause and transient resets.
+	match action:
+		"focus":
+			if _allow(_menu_times, "focus", 65):
+				_play_menu("ui_focus", -27.0)
+		"slider":
+			if _allow(_menu_times, "slider", 85):
+				_play_menu("ui_slider", -27.0)
+		"confirm":
+			_play_menu("ui_confirm", -22.0)
+		"tab":
+			_play_menu("browse", -21.5, 1.35)
+			_play_menu("ui_confirm", -23.0, 1.45)
+		"back", "cancel":
+			_play_menu("ui_back", -24.0)
+		"pause":
+			_play_menu("cloth_fold", -26.0, 1.35)
+		"resume":
+			_play_menu("ui_back", -26.0, 1.15)
+
+
+static func _allow(times: Dictionary, key: String, interval_ms: int) -> bool:
+	var now := Time.get_ticks_msec()
+	var previous: int = times.get(key, -1000000)
+	if now - previous < interval_ms:
+		return false
+	times[key] = now
+	return true
+
+
+func _play_menu(texture: String, gain: float, pitch: float = 1.0) -> void:
+	var player: AudioStreamPlayer
+	for voice in _menu_voices:
+		if not voice.playing:
+			player = voice
+			break
+	if player == null:
+		player = AudioStreamPlayer.new()
+		player.name = "MenuVoice%02d" % _menu_voices.size()
+		player.process_mode = Node.PROCESS_MODE_ALWAYS
+		add_child(player)
+		_menu_voices.append(player)
+	player.bus = effects_bus
+	player.stream = _sounds[texture][_variant(texture)]
+	player.volume_db = gain
+	player.pitch_scale = pitch
+	player.play()
+
+
 func _point(enemy: bool, lane: int) -> Vector3:
 	return Vector3((float(lane) - 1.5) * 0.26, 0.83, -0.18 if enemy else 0.18)
 
@@ -225,6 +459,15 @@ func _play(texture: String, point: Vector3, gain: float, pitch: float = 1.0) -> 
 	# Never steal a voice: even a simultaneous double death keeps every existing tail.
 	if player == null:
 		player = _new_voice()
+	player.position = point
+	player.bus = effects_bus
+	player.stream = _sounds[texture][_variant(texture)]
+	player.volume_db = gain + _rng.randf_range(-0.7, 0.7)
+	player.pitch_scale = pitch * _rng.randf_range(0.97, 1.03)
+	player.play()
+
+
+func _variant(texture: String) -> int:
 	var count: int = _sounds[texture].size()
 	var variant := 0
 	if count > 1:
@@ -233,12 +476,7 @@ func _play(texture: String, point: Vector3, gain: float, pitch: float = 1.0) -> 
 		if variant >= previous and previous >= 0:
 			variant += 1
 		_last_variant[texture] = variant
-	player.position = point
-	player.bus = effects_bus
-	player.stream = _sounds[texture][variant]
-	player.volume_db = gain + _rng.randf_range(-0.7, 0.7)
-	player.pitch_scale = pitch * _rng.randf_range(0.97, 1.03)
-	player.play()
+	return variant
 
 
 func sounding() -> bool:
@@ -253,6 +491,9 @@ func reset() -> void:
 	for voice in _voices:
 		voice.stop()
 		voice.stream = null
+	_ritual_times.clear()
+	_host_cooldown = 0.0
+	_host_recent = 1.0
 
 
 func _synthesize(texture: String, variant: int) -> AudioStreamWAV:
@@ -293,11 +534,57 @@ func _synthesize(texture: String, variant: int) -> AudioStreamWAV:
 				+ air * air_gain) * flutter * envelope
 		samples[i] = value
 		peak = maxf(peak, absf(value))
+	return _pack_pcm(samples, peak, 0.8)
+
+
+func _synthesize_ritual(texture: String, variant: int) -> AudioStreamWAV:
+	var recipe: Array = RITUAL_TEXTURES[texture]
+	var duration: float = recipe[1]
+	var count := int(duration * SAMPLE_RATE)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	var random := RandomNumberGenerator.new()
+	random.seed = 42017 + int(recipe[0]) * 769 + variant * 1511
+	var low := 0.0
+	var mid := 0.0
+	var phase := 0.0
+	var peak := 0.001
+	var tone := 0.96 + variant * 0.04
+	var frequency: float = recipe[2]
+	var sweep: float = recipe[3]
+	var body_gain: float = recipe[4]
+	var grain_gain: float = recipe[5]
+	var air_gain: float = recipe[6]
+	var decay: float = recipe[7]
+	var pulse: float = recipe[8]
+	var attack: float = recipe[9]
+	for index in count:
+		var t := float(index) / SAMPLE_RATE
+		var u := t / duration
+		var white := random.randf_range(-1.0, 1.0)
+		low += (white - low) * 0.075
+		mid += (white - mid) * 0.38
+		phase += TAU * tone * (frequency + sweep * (1.0 - u)) / SAMPLE_RATE
+		# Unequally damped, inharmonic modes: bone/iron/wood rather than UI bleeps.
+		var body := sin(phase) * 0.52 + sin(phase * 1.621) * exp(-t * decay) * 0.31 \
+			+ sin(phase * 2.913) * exp(-t * decay * 1.8) * 0.17
+		var flutter := 1.0 if pulse == 0.0 else 0.78 + sin(TAU * pulse * tone * t) * 0.22
+		var envelope := minf(1.0, t / attack) * exp(-t * decay)
+		envelope *= smoothstep(0.0, 0.014, duration - t)
+		var value := (body * body_gain + (mid - low) * grain_gain * 2.0
+			+ (white - mid) * air_gain) * flutter * envelope
+		samples[index] = value
+		peak = maxf(peak, absf(value))
+	return _pack_pcm(samples, peak, 0.72)
+
+
+static func _pack_pcm(samples: PackedFloat32Array, peak: float, ceiling: float) -> AudioStreamWAV:
+	var count := samples.size()
 	var data := PackedByteArray()
 	data.resize(count * 2)
-	var scale := minf(1.0, 0.8 / peak)
-	for i in count:
-		data.encode_s16(i * 2, int(samples[i] * scale * 32767.0))
+	var scale := minf(1.0, ceiling / peak)
+	for index in count:
+		data.encode_s16(index * 2, int(samples[index] * scale * 32767.0))
 	var stream := AudioStreamWAV.new()
 	stream.format = AudioStreamWAV.FORMAT_16_BITS
 	stream.mix_rate = SAMPLE_RATE

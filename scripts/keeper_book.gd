@@ -3,6 +3,9 @@ extends Node3D
 signal sound_requested(action: String)
 
 const BookPage := preload("res://scripts/book_page.gd")
+const ChapterStyle := preload("res://scripts/chapter_style.gd")
+const RunState := preload("res://scripts/run_state.gd")
+const CardTable := preload("res://scripts/card_table.gd")
 const LEAF_SHADER := preload("res://shaders/book_leaf.gdshader")
 const LEATHER_SHADER := preload("res://shaders/book_leather.gdshader")
 const BOOK_POSITION := Vector3(0.765, 0.783, 0.380)
@@ -46,10 +49,18 @@ var _turn_target := -1
 var _turn_clock := 0.0
 var _turn_wait := 0
 var _close_pending := false
+var _chapter := 3
+var _leather: ShaderMaterial
+var _chapter_materials: Dictionary[String, StandardMaterial3D] = {}
+var _chapter_detail: Node3D
+var _clasp_base := Color("#c09a50")
+var _collection: Array[Dictionary] = []
 
 
 func setup(target_kind: int, camera: Camera3D) -> void:
 	_camera = camera
+	if _collection.is_empty():
+		_collection = BookPage.spreads(_chapter)
 	if _body == null:
 		_build()
 		var target := Area3D.new()
@@ -82,7 +93,7 @@ func reset() -> void:
 	_close_pending = false
 	if _body == null:
 		return
-	_clasp_material.albedo_color = Color("#a68a51")
+	_clasp_material.albedo_color = _clasp_base
 	_clasp_material.emission_energy_multiplier = 0.0
 	_rendered.fill(-1)
 	_clear_page_hover()
@@ -90,6 +101,104 @@ func reset() -> void:
 	_bind_current()
 	_leaf.hide()
 	_pose()
+
+
+func set_chapter(value: int) -> void:
+	var target := clampi(value, 1, 3)
+	if _chapter == target and _chapter_detail != null:
+		return
+	_chapter = target
+	if _body != null:
+		_apply_chapter()
+
+
+func set_collection(run: RunState, battle: CardTable = null) -> void:
+	var carried: Array[String] = run.deck.duplicate()
+	carried.append_array(run.offers)
+	# Pre-23.12 v2 battles can still hold their original soul without being v1 decks.
+	if run.stage == RunState.Stage.BATTLE and battle != null:
+		for row: Array in [battle.hand, battle.lanes, battle._souls, battle._opening_hand]:
+			if "lost_soul" in row:
+				carried.append("lost_soul")
+				break
+	# A resumed v1 encounter still uses its old enemy plan until the next chapter.
+	if run._legacy_deck:
+		carried.append("lost_soul")
+		var tactics: Array[String] = []
+		if run.stage in [RunState.Stage.BATTLE, RunState.Stage.REWARD] and not run.path.is_empty():
+			tactics.append(String(run.nodes[run.path.back()].foe))
+		else:
+			for index in run.available():
+				var tactic: String = run.nodes[index].foe
+				if tactic not in tactics:
+					tactics.append(tactic)
+		for tactic in tactics:
+			for plan: Array in [CardTable.FOE_PLANS[tactic], CardTable.BOSS_PLANS[tactic]]:
+				for id: String in plan:
+					if not id.is_empty():
+						carried.append(id)
+		carried.append_array(["executioner", "faceless"])
+	var next := BookPage.spreads(_chapter if run.nodes.is_empty() else run.chapter, carried)
+	if next == _collection:
+		return
+	_collection = next
+	reset()
+
+
+func _apply_chapter() -> void:
+	var theme := ChapterStyle.palette(_chapter)
+	_leather.set_shader_parameter("chapter", _chapter)
+	_chapter_materials.metal.albedo_color = theme.metal
+	_chapter_materials.dark.albedo_color = theme.dark_metal
+	_chapter_materials.blind.albedo_color = theme.dark_metal
+	_chapter_materials.bone.albedo_color = theme.bone
+	_chapter_materials.accent.albedo_color = theme.accent
+	_chapter_materials.ribbon.albedo_color = theme.ribbon
+	_clasp_base = theme.metal
+	_clasp_material.albedo_color = _clasp_base
+	_clasp_material.emission = theme.accent
+	for page in _pages:
+		page.set_chapter(_chapter)
+	for viewport in _viewports:
+		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_rendered.fill(-1)
+	if _chapter_detail != null:
+		_lid.remove_child(_chapter_detail)
+		_chapter_detail.free()
+	_chapter_detail = Node3D.new()
+	_chapter_detail.name = "ChapterCoverTooling"
+	_lid.add_child(_chapter_detail)
+	var metal: Material = _chapter_materials.metal
+	var bone: Material = _chapter_materials.bone
+	match _chapter:
+		1:
+			for y: float in [-0.099, 0.098]:
+				for arch in 5:
+					var x := -0.164 + arch * 0.035
+					for step in 12:
+						var a := PI * float(step) / 12.0
+						var b := PI * float(step + 1) / 12.0
+						_rod(_chapter_detail, Vector3(x + cos(a) * 0.012, y + sin(a) * 0.009, -0.019),
+								Vector3(x + cos(b) * 0.012, y + sin(b) * 0.009, -0.019), 0.0009, metal)
+					_rod(_chapter_detail, Vector3(x - 0.012, y, -0.019),
+							Vector3(x - 0.012, y - 0.008, -0.019), 0.001, metal)
+		2:
+			for x: float in [-0.171, -0.019]:
+				_box(_chapter_detail, Vector3(x, 0, -0.019), Vector3(0.008, 0.195, 0.003), metal)
+				for y: float in [-0.089, -0.056, 0.056, 0.089]:
+					_boss(_chapter_detail, Vector3(x, y, -0.022), Vector3(0.004, 0.004, 0.002), bone)
+					_rod(_chapter_detail, Vector3(x - 0.007, y - 0.007, -0.021),
+							Vector3(x + 0.007, y + 0.007, -0.021), 0.0015, bone)
+		3:
+			for side: int in [-1, 1]:
+				var x := -0.095 + side * 0.076
+				for branch in 10:
+					var y := -0.098 + branch * 0.020
+					var a := Vector3(x + sin(branch * 0.9) * 0.003, y, -0.020)
+					var b := Vector3(x + sin((branch + 1) * 0.9) * 0.003, y + 0.020, -0.020)
+					_rod(_chapter_detail, a, b, 0.0011, metal)
+					_stamp(_chapter_detail, a, a + Vector3(-side * 0.010, 0.010, 0), 0.002, metal)
+	_bake(_chapter_detail)
 
 
 func active() -> bool:
@@ -132,7 +241,7 @@ func turn(direction: int) -> void:
 func _go_to(target: int) -> void:
 	if _state != State.READING or _turn_direction != 0:
 		return
-	if target == page_index or target < 0 or target >= BookPage.spreads().size():
+	if target == page_index or target < 0 or target >= _collection.size():
 		return
 	_clear_page_hover()
 	_turn_target = target
@@ -150,13 +259,14 @@ func click_page(position: Vector2) -> void:
 	if hit.is_empty():
 		return
 	var side: int = hit.side
-	if page_index != 0:
-		turn(-1 if side == 0 else 1)
-		return
 	var page: BookPage = _pages[_pair + side]
 	var link := page.link_at(hit.point)
 	if link >= 0:
 		_go_to(page.links[link].target)
+	elif not BookPage.is_contents(page_index):
+		turn(-1 if side == 0 else 1)
+	elif hit.point.x <= BookPage.PAGE_SIZE.x * 0.12 and side == 0:
+		turn(-1)
 	elif side == 1 and hit.point.x >= BookPage.PAGE_SIZE.x * 0.88:
 		turn(1)
 
@@ -204,7 +314,7 @@ func animate(delta: float, hovered: bool) -> void:
 	var step := maxf(delta, 0.0)
 	_attention = lerpf(_attention, 1.0 if hovered and not active() else 0.0,
 			1.0 - exp(-step * 12.0))
-	_clasp_material.albedo_color = Color("#a68a51").lerp(Color("#e1c383"), _attention)
+	_clasp_material.albedo_color = _clasp_base.lerp(Color("#e1c383"), _attention)
 	_clasp_material.emission_energy_multiplier = 0.13 * _attention
 	if _state == State.OPENING:
 		_openness = minf(1.0, _openness + step / OPEN_DURATION)
@@ -217,7 +327,7 @@ func animate(delta: float, hovered: bool) -> void:
 	if _turn_direction != 0:
 		_animate_turn(step)
 	_pose()
-	if page_index == 0 and _state == State.READING and _turn_direction == 0:
+	if _state == State.READING and _turn_direction == 0:
 		_update_page_hover()
 
 
@@ -225,6 +335,7 @@ func _render_pair(pair: int, index: int, force: bool = false) -> void:
 	for side in 2:
 		var slot := pair + side
 		if force or _rendered[slot] != index:
+			_pages[slot].set_collection(_collection)
 			_pages[slot].show_page(index, side == 1)
 			_viewports[slot].render_target_update_mode = SubViewport.UPDATE_ONCE
 			_rendered[slot] = index
@@ -319,6 +430,7 @@ func _build() -> void:
 	_body.add_child(_lid)
 	var leather := ShaderMaterial.new()
 	leather.shader = LEATHER_SHADER
+	_leather = leather
 	var brass := _material(Color("#a08046"), 0.48, 0.72)
 	var blind := _material(Color("#49321e"), 0.88, 0.0)
 	var old_gold := _material(Color("#62452c"), 0.72, 0.56)
@@ -366,6 +478,8 @@ func _build() -> void:
 						Vector3(0.0024, 0.0024, 0.0009), old_gold)
 	_build_medallion(brass, old_gold, amber, pupil)
 	var ribbon := _material(Color("#642b32"), 0.96, 0.0)
+	_chapter_materials = {"metal": brass, "dark": old_gold, "blind": blind,
+			"bone": edges, "accent": amber, "ribbon": ribbon}
 	_box(right, Vector3(0.125, -0.126, -0.010), Vector3(0.006, 0.030, 0.0008), ribbon)
 	_bake(right)
 	_bake(_lid)
@@ -403,6 +517,7 @@ func _build() -> void:
 	_cover_light.light_energy = 0.0
 	_cover_light.hide()
 	_lid.add_child(_cover_light)
+	_apply_chapter()
 
 
 func _build_medallion(brass: Material, old_gold: Material, amber: Material, pupil: Material) -> void:

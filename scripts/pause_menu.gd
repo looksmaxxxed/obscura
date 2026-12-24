@@ -1,10 +1,12 @@
 extends Control
 
 signal resumed
+signal new_run_requested
 signal menu_requested
 signal quit_requested
 signal settings_changed(sensitivity: float, ambience: float, effects: float)
 signal settings_closed
+signal cue(action: String)
 
 const GOLD := Color("#d6bc85")
 
@@ -12,6 +14,12 @@ var resume_button: EngravedButton
 var menu_button: EngravedButton
 var settings_button: EngravedButton
 var quit_button: EngravedButton
+var _new_run_button: EngravedButton
+var _cancel_new_button: EngravedButton
+var _confirm_new_button: EngravedButton
+var _confirmation_note: Label
+var _can_continue := false
+var _confirming_new := false
 var _shade: MenuShade
 var _column: VBoxContainer
 var _title: Label
@@ -29,6 +37,9 @@ var _back_button: BackButton
 var _sensitivity_slider: EngravedSlider
 var _ambience_slider: EngravedSlider
 var _effects_slider: EngravedSlider
+var _quiet_focus := false
+var _focus_input_frame := -1
+var _active_settings_tab := -1
 
 
 class EngravedButton extends Button:
@@ -267,10 +278,21 @@ func _ready() -> void:
 	_column.add_child(_title)
 	_engraving = Engraving.new()
 	_column.add_child(_engraving)
+	_confirmation_note = _settings_label("Текущий забег будет заменён.\nВернуть его уже не получится.", 24)
+	_confirmation_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_confirmation_note.custom_minimum_size.y = 90.0
+	_column.add_child(_confirmation_note)
 	resume_button = _add_button(_column, "Resume", "Продолжить", resumed.emit)
+	_new_run_button = _add_button(_column, "NewRun", "Новый забег", _ask_new_run)
 	settings_button = _add_button(_column, "Settings", "Настройки", _open_settings)
 	menu_button = _add_button(_column, "MenuRequested", "В меню", menu_requested.emit)
 	quit_button = _add_button(_column, "Quit", "Выйти", quit_requested.emit)
+	_cancel_new_button = _add_button(_column, "KeepRun", "Вернуться к выбору", _cancel_new_run)
+	_confirm_new_button = _add_button(_column, "ReplaceRun", "Начать заново", _confirm_new_run)
+	_confirmation_note.hide()
+	_new_run_button.hide()
+	_cancel_new_button.hide()
+	_confirm_new_button.hide()
 	_build_settings(title_font)
 	_column.minimum_size_changed.connect(_position_column)
 	resized.connect(_position_column)
@@ -284,9 +306,33 @@ func _add_button(parent: Control, node_name: String, label: String, action: Call
 	button.toggle_mode = is_tab
 	if is_tab:
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	button.pressed.connect(action)
+	button.pressed.connect(_activate_button.bind(button, action, is_tab))
 	parent.add_child(button)
+	_wire_focus(button)
 	return button
+
+
+func _activate_button(button: EngravedButton, action: Callable, is_tab: bool) -> void:
+	# Tabs and cancellation own their cues, so active tabs and Esc never double up.
+	if not is_tab and button != _cancel_new_button:
+		cue.emit("back" if button == menu_button else "confirm")
+	action.call()
+
+
+func _wire_focus(control: Control) -> void:
+	control.focus_entered.connect(_focus_cue.bind(control))
+
+
+func _focus_cue(control: Control) -> void:
+	if not _quiet_focus and control.is_visible_in_tree() \
+			and _focus_input_frame == Engine.get_process_frames():
+		cue.emit("focus")
+
+
+func _focus_silently(control: Control) -> void:
+	_quiet_focus = true
+	control.grab_focus()
+	_quiet_focus = false
 
 
 func _configure_menu() -> void:
@@ -294,20 +340,29 @@ func _configure_menu() -> void:
 	_shade.queue_redraw()
 	_engraving.title_mode = _is_title
 	_title.text = ("Победа" if _result > 0 else "Поражение") if _result != 0 else "Obscura"
-	resume_button.text = "Снова" if _result != 0 else ("Старт" if _is_title else "Продолжить")
-	menu_button.visible = not _is_title
-	settings_button.visible = _result == 0
+	if _confirming_new:
+		_title.text = "Новый забег?"
+	resume_button.text = "Снова" if _result != 0 else (
+			"Старт" if _is_title and not _can_continue else "Продолжить")
+	resume_button.visible = not _confirming_new
+	_new_run_button.visible = _is_title and _can_continue and not _confirming_new
+	menu_button.visible = not _is_title and not _confirming_new
+	settings_button.visible = _result == 0 and not _confirming_new
+	quit_button.visible = not _confirming_new
+	_confirmation_note.visible = _confirming_new
+	_cancel_new_button.visible = _confirming_new
+	_confirm_new_button.visible = _confirming_new
 	# canvas_items + expand already scales the 1280×720 logical canvas.
-	_title.add_theme_font_size_override("font_size", 112 if _is_title else 64)
+	_title.add_theme_font_size_override("font_size", 112 if _is_title and not _confirming_new else 64)
 	_column.custom_minimum_size.x = 480.0 if _is_title else 440.0
 	_column.add_theme_constant_override("separation", 16 if _is_title else 12)
 	_engraving.custom_minimum_size.y = 70.0 if _is_title else 56.0
 	_engraving.queue_redraw()
-	var active: Array[EngravedButton] = [resume_button, quit_button]
-	if not _is_title:
-		active.insert(1, menu_button)
-	if _result == 0:
-		active.insert(1, settings_button)
+	var active: Array[EngravedButton] = []
+	for button: EngravedButton in [resume_button, _new_run_button, settings_button, menu_button,
+			quit_button, _cancel_new_button, _confirm_new_button]:
+		if button.visible:
+			active.append(button)
 	for i in active.size():
 		var previous := active[i].get_path_to(active[(i - 1 + active.size()) % active.size()])
 		var next := active[i].get_path_to(active[(i + 1) % active.size()])
@@ -334,9 +389,10 @@ func _position_column() -> void:
 			size.y * 0.5 - _column.size.y * 0.5)
 
 
-func set_open(value: bool, is_title: bool = false, result: int = 0) -> void:
+func set_open(value: bool, is_title: bool = false, result: int = 0, can_continue: bool = false) -> void:
 	get_viewport().gui_release_focus()
 	_settings_open = false
+	_confirming_new = false
 	_settings_column.hide()
 	_column.show()
 	if not value:
@@ -344,10 +400,33 @@ func set_open(value: bool, is_title: bool = false, result: int = 0) -> void:
 		return
 	_is_title = is_title
 	_result = result
+	_can_continue = can_continue
 	_configure_menu()
 	show()
 	_position_column()
-	resume_button.grab_focus()
+	_focus_silently(resume_button)
+
+
+func _ask_new_run() -> void:
+	_confirming_new = true
+	_configure_menu()
+	_position_column()
+	_focus_silently(_cancel_new_button)
+
+
+func _cancel_new_run() -> void:
+	cue.emit("cancel")
+	_confirming_new = false
+	_configure_menu()
+	_position_column()
+	_focus_silently(_new_run_button)
+
+
+func _confirm_new_run() -> void:
+	if not _confirming_new:
+		return
+	_confirming_new = false
+	new_run_requested.emit()
 
 
 func _build_settings(title_font: Font) -> void:
@@ -370,6 +449,7 @@ func _build_settings(title_font: Font) -> void:
 	_back_button.name = "Back"
 	_back_button.pressed.connect(_close_settings)
 	header.add_child(_back_button)
+	_wire_focus(_back_button)
 	_back_button.set_anchors_and_offsets_preset(Control.PRESET_CENTER_LEFT)
 	var engraving := Engraving.new()
 	engraving.custom_minimum_size.y = 44.0
@@ -403,13 +483,13 @@ func _build_settings(title_font: Font) -> void:
 	for binding in [
 		["Осмотреться", "Мышь"],
 		["Вернуть взгляд к столу", "W"],
-		["Выбрать или разыграть карту", "ЛКМ"],
+		["Выбрать карту, путь, награду", "ЛКМ"],
 		["Добрать карту", "ЛКМ по колоде"],
 		["Завершить ход", "ЛКМ по звонку"],
 		["Рассмотреть карту", "Зажать ЛКМ на 0,35 с"],
 		["Открыть книгу", "ЛКМ по книге"],
 		["Листать страницы", "Колесо мыши"],
-		["Закрыть карту или книгу", "ПКМ"],
+		["Закрыть осмотр или книгу", "ПКМ"],
 		["Пауза", "Esc"],
 	]:
 		var action := _settings_label(binding[0], 22)
@@ -437,7 +517,7 @@ func _build_settings(title_font: Font) -> void:
 	_settings_column.sort_children.connect(_position_column, CONNECT_DEFERRED)
 	_controls_page.sort_children.connect(_position_column, CONNECT_DEFERRED)
 	set_settings(1.0, 1.0, 1.0)
-	_show_settings_tab(0)
+	_show_settings_tab(0, false)
 	_settings_column.hide()
 
 
@@ -473,6 +553,7 @@ func _add_setting(parent: Control, node_name: String, text: String, minimum: flo
 	slider.display_percent = display_percent
 	row.add_child(slider)
 	slider.value_changed.connect(_on_settings_changed)
+	_wire_focus(slider)
 	return slider
 
 
@@ -487,6 +568,8 @@ func set_settings(sensitivity: float, ambience: float, effects: float) -> void:
 func _on_settings_changed(_value: float) -> void:
 	settings_changed.emit(_sensitivity_to_multiplier(_sensitivity_slider.value),
 			_ambience_slider.value, _effects_slider.value)
+	if visible and _settings_open:
+		cue.emit("slider")
 
 
 func _sensitivity_to_multiplier(value: float) -> float:
@@ -501,7 +584,9 @@ func _sensitivity_to_slider(multiplier: float) -> float:
 	return roundf(50.0 + (multiplier - 1.0) * 50.0)
 
 
-func _show_settings_tab(index: int) -> void:
+func _show_settings_tab(index: int, audible: bool = true) -> void:
+	var changed := index != _active_settings_tab
+	_active_settings_tab = index
 	_controls_tab.set_pressed_no_signal(index == 0)
 	_sound_tab.set_pressed_no_signal(index == 1)
 	_controls_tab._update_highlight()
@@ -533,6 +618,8 @@ func _show_settings_tab(index: int) -> void:
 		tab.focus_neighbor_top = tab.get_path_to(_back_button)
 		tab.focus_neighbor_bottom = tab.get_path_to(active[2])
 	_position_column()
+	if audible and changed and visible and _settings_open:
+		cue.emit("tab")
 
 
 func _open_settings() -> void:
@@ -540,29 +627,42 @@ func _open_settings() -> void:
 	_column.hide()
 	_settings_column.show()
 	_configure_menu()
-	_show_settings_tab(0)
-	_controls_tab.grab_focus()
+	_show_settings_tab(0, false)
+	_focus_silently(_controls_tab)
 
 
 func _close_settings() -> void:
+	cue.emit("back")
 	_settings_open = false
 	_settings_column.hide()
 	_column.show()
 	_configure_menu()
 	_position_column()
-	settings_button.grab_focus()
+	_focus_silently(settings_button)
 	settings_closed.emit()
 
 
 func _input(event: InputEvent) -> void:
-	if not visible or not _settings_open:
+	if not visible:
+		return
+	if event is InputEventMouseMotion and event.relative != Vector2.ZERO:
+		_focus_input_frame = Engine.get_process_frames()
+	elif event.is_pressed():
+		for navigation in ["ui_up", "ui_down", "ui_left", "ui_right", "ui_focus_next", "ui_focus_prev"]:
+			if event.is_action(navigation):
+				_focus_input_frame = Engine.get_process_frames()
+				break
+	if not _settings_open and not _confirming_new:
 		return
 	if event.is_action("pause") or event.is_action("ui_cancel"):
 		get_viewport().set_input_as_handled()
 		if event.is_pressed() and not event.is_echo():
-			_close_settings()
+			if _confirming_new:
+				_cancel_new_run()
+			else:
+				_close_settings()
 
 
 func _unhandled_input(_event: InputEvent) -> void:
-	if visible and _settings_open:
+	if visible and (_settings_open or _confirming_new):
 		get_viewport().set_input_as_handled()

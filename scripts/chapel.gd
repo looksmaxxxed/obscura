@@ -1,14 +1,22 @@
 extends Node3D
 
-const CARD_NAMES := [
-	"bell", "moth", "eye", "vessel", "keys", "gate", "lost_soul", "possessed", "bell_ringer",
-	"acolyte", "grave_worm", "mourner", "blind_monk", "executioner", "stone_guardian",
-	"confessor", "faceless", "dead_choir", "fallen_saint",
-	"ash_moth", "carrion_crow", "bone_hound", "thorn_martyr", "crypt_larva", "crypt_imago",
-]
+const CARD_NAMES := preload("res://scripts/chapter_cards.gd").CARD_NAMES
 const CANDLE_LIGHT_FOCUS := Vector3(0.0, 1.50, 1.48)
 const BOARD_POSITION := Vector3(0.0, 1.76, 1.08)
 const BOARD_PITCH := -0.72
+const MAP_POSITION := Vector3(0.06, 1.66, 1.12)
+const MAP_ROTATION := Vector3(-0.72, 0.04, 0)
+const MAP_FOV := 47.0
+const MAP_INSPECT_FOV := 38.0
+const REWARD_CAMERA_POSITION := Vector3(0, 2.04, 0.25)
+const REWARD_CAMERA_ROTATION := Vector3(-1.33, 0, 0)
+const REWARD_FOV := 48.0
+const CHAPTER_REFLECTION: Array[Color] = [
+	Color("#b2bac4"), Color("#a5c3de"), Color("#a8b7c9"),
+]
+const CHAPTER_REFLECTION_ENERGY: Array[float] = [0.07, 0.28, 0.16]
+const LAST_LIFE_REFLECTION_ENERGY: Array[float] = [0.21, 0.29, 0.26]
+const MASK_REFLECTION_ENERGY: Array[float] = [0.28, 0.32, 0.12]
 const LOOK_SENSITIVITY := 0.00144
 const SETTINGS_PATH := "user://settings.cfg"
 const INSPECT_HOLD_USEC := 350000
@@ -21,6 +29,26 @@ const TITLE_POSITION := Vector3(-0.20, 1.55, 1.25)
 const TITLE_ROTATION := Vector3(-0.11, 0.27, 0.0)
 const TITLE_FOV := 50.0
 const START_DURATION := 1.10
+const SET_SCALE_START := 0.42
+const SET_SCALE_END := 0.9725
+const SET_BELL_START := 0.8125
+const SET_BELL_END := 1.34
+const SET_DECK_START := 1.205
+const SET_INPUT_DELAY := 0.055
+const CLEAR_BELL_START := 0.26625
+const CLEAR_BELL_END := 0.79375
+const CLEAR_SCALE_START := 0.66
+const CLEAR_SCALE_END := 1.2125
+const CLEAR_FINISH_DELAY := 0.05
+const JOURNEY_STEP := 0.80
+const JOURNEY_BLOW := 1.25
+const JOURNEY_DESK := 1.94
+const JOURNEY_BLACK := 2.00
+const JOURNEY_TITLE_IN := 2.68
+const JOURNEY_TITLE_OUT := 4.03
+const JOURNEY_WAKE := 4.35
+const JOURNEY_HOST := 4.95
+const JOURNEY_DURATION := 6.70
 const CardTable := preload("res://scripts/card_table.gd")
 const CardTableView := preload("res://scripts/card_table_view.gd")
 const CardMotion := preload("res://scripts/card_motion.gd")
@@ -30,6 +58,11 @@ const KeeperBook := preload("res://scripts/keeper_book.gd")
 const PauseMenu := preload("res://scripts/pause_menu.gd")
 const AimDot := preload("res://scripts/aim_dot.gd")
 const WardenMotion := preload("res://scripts/warden_motion.gd")
+const RunState := preload("res://scripts/run_state.gd")
+const RouteView := preload("res://scripts/route_view.gd")
+const Opponents := preload("res://scripts/opponents.gd")
+const LifeCandles := preload("res://scripts/opponents_candles.gd")
+const ChapterTable := preload("res://scripts/chapter_table.gd")
 const CHAPEL_SCENE := preload("res://assets/chapel.glb")
 const WARDEN_SCENE := preload("res://assets/warden.glb")
 const MOUSE_CURSOR: Texture2D = preload("res://assets/ui/cursor.svg")
@@ -49,11 +82,39 @@ const CARD_PLACE_SOUND := preload("res://assets/audio/card_place.wav")
 const CARD_INSPECT_SOUND := preload("res://assets/audio/card_inspect.wav")
 const CARD_LOWER_SOUND := preload("res://assets/audio/card_lower.wav")
 
-enum ViewState { TITLE, STARTING, PLAYING, QUITTING, RESULT }
+enum ViewState { TITLE, STARTING, PLAYING, QUITTING, RESULT, ROUTE, EXTINGUISH,
+	TRAVELLING, SETTING, CLEARING, CHANGING, RETURNING, OFFERING, JOURNEY }
 
 var view_state := ViewState.TITLE
 var start_elapsed := 0.0
 var start_from := Transform3D.IDENTITY
+var start_fov := TITLE_FOV
+var start_destination := ViewState.PLAYING
+var start_to := Transform3D.IDENTITY
+var start_to_fov := GAME_FOV
+var run := RunState.new()
+var route_view: RouteView
+var opponents: Opponents
+var life_candles: LifeCandles
+var chapter_table: ChapterTable
+var shown_chapter := 0
+var stage_clock := 0.0
+var stage_from := Transform3D.IDENTITY
+var stage_fov := GAME_FOV
+var clear_result := 0
+var return_destination := ViewState.ROUTE
+var scroll_return_duration := 0.0
+var chapter_veil: ColorRect
+var chapter_title: RichTextLabel
+var journey_swapped := false
+var route_inspecting := false
+var route_zoom := 0.0
+var can_continue := false
+var extinguish_clock := 0.0
+var extinguish_from := Transform3D.IDENTITY
+var extinguish_focus := Transform3D.IDENTITY
+var extinguish_fov := GAME_FOV
+var extinguish_lean := 0.0
 var input_ready_frame := 0
 var camera: Camera3D
 var warden_motion: WardenMotion
@@ -84,6 +145,8 @@ var _hold_kind := CardTableView.Target.NONE
 var _hold_index := -1
 var _hold_started_usec := 0
 var _hold_inspects := false
+var _reward_hold_index := -1
+var _reward_hold_started_usec := 0
 var look_target := Vector2.ZERO
 var look_smoothed := Vector2.ZERO
 var hand_motion := false
@@ -96,13 +159,18 @@ var card_sound: AudioStreamPlayer
 var combat_audio: CombatAudio
 var ambience_intro := 0.0
 var ambience_duck := 0.0
+var journey_ambience_gain := 1.0
 var sensitivity_scale := 1.0
 var ambience_volume := 1.0
 var effects_volume := 1.0
 var _saved_settings: Array[float] = [1.0, 1.0, 1.0]
 var inspection_light: OmniLight3D
 var hand_bounce: OmniLight3D
+var last_life_bounce: OmniLight3D
+var chapter_bounce: OmniLight3D
+var mask_reflex: SpotLight3D
 var inspection_note: RichTextLabel
+var _frame_limit_override := 0
 
 
 func _ready() -> void:
@@ -110,6 +178,7 @@ func _ready() -> void:
 	get_window().min_size = Vector2i(960, 600)
 	get_window().size_changed.connect(_resize_rendering)
 	get_window().focus_exited.connect(_cancel_inspect_hold)
+	_setup_frame_limit()
 	_resize_rendering()
 	_setup_input()
 	_setup_cursor()
@@ -117,12 +186,30 @@ func _ready() -> void:
 	_setup_camera()
 	var chapel := CHAPEL_SCENE.instantiate() as Node3D
 	add_child(chapel)
+	chapter_table = ChapterTable.new()
+	chapter_table.name = "ChapterTable"
+	add_child(chapter_table)
+	chapter_table.setup(chapel)
 	var warden := WARDEN_SCENE.instantiate() as Node3D
 	add_child(warden)
 	_setup_warden(warden)
+	opponents = Opponents.new()
+	opponents.name = "Opponents"
+	add_child(opponents)
+	opponents.setup(warden)
+	life_candles = LifeCandles.new()
+	life_candles.name = "LifeCandles"
+	add_child(life_candles)
 	_add_candles(chapel)
+	life_candles.finish_setup()
 	_setup_lights()
 	_setup_cards()
+	route_view = RouteView.new()
+	route_view.name = "RouteView"
+	add_child(route_view)
+	route_view.setup(camera)
+	route_view.walk_finished.connect(_on_route_arrived)
+	route_view.folio_pose.connect(opponents.present_folio)
 	_setup_ash()
 	_setup_post_process()
 	_setup_pause()
@@ -131,14 +218,38 @@ func _ready() -> void:
 	_show_title()
 
 
+func _setup_frame_limit() -> void:
+	# Keep explicitly lower CLI limits for short validation runs.
+	var arguments := OS.get_cmdline_args()
+	var limit_argument := arguments.find("--max-fps")
+	if limit_argument >= 0 and limit_argument + 1 < arguments.size():
+		_frame_limit_override = maxi(0, arguments[limit_argument + 1].to_int())
+	get_window().focus_entered.connect(_update_frame_limit)
+	get_window().focus_exited.connect(_update_frame_limit)
+	_update_frame_limit()
+
+
+func _update_frame_limit() -> void:
+	var window := get_window()
+	var limit := 60
+	if not window.has_focus() or window.mode == Window.MODE_MINIMIZED:
+		limit = 15
+	elif get_tree().paused or view_state in [ViewState.TITLE, ViewState.RESULT]:
+		limit = 30
+	if _frame_limit_override > 0:
+		limit = mini(limit, _frame_limit_override)
+	if Engine.max_fps != limit:
+		Engine.max_fps = limit
+
+
 func _resize_rendering() -> void:
 	# Only 3D is scaled; canvas_items and the pause layer remain native HiDPI.
 	var pixels := Vector2(get_window().size)
-	var render_scale := minf(1.0, minf(1920.0 / pixels.x, 1080.0 / pixels.y))
+	var render_scale := minf(1.0, minf(1600.0 / pixels.x, 900.0 / pixels.y))
 	get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR
 	get_viewport().scaling_3d_scale = render_scale
 	get_viewport().fsr_sharpness = 0.65
-	get_viewport().msaa_3d = Viewport.MSAA_4X
+	get_viewport().msaa_3d = Viewport.MSAA_2X
 	# Cancel the sharpening bias from downscaling, keeping distant stone stable.
 	get_viewport().texture_mipmap_bias = -log(render_scale) / log(2.0)
 
@@ -230,14 +341,13 @@ func _setup_camera() -> void:
 	inspection_light.light_color = Color("#ffe4b2")
 	inspection_light.light_energy = 0.65
 	inspection_light.omni_range = 0.8
-	inspection_light.light_cull_mask = 2
+	inspection_light.light_cull_mask = 2 | RouteView.REWARD_LAYER
 	inspection_light.light_volumetric_fog_energy = 0.0
 	inspection_light.visible = false
 	camera.add_child(inspection_light)
 
 
 func _setup_lights() -> void:
-	# No facial key light; cold spill only describes the vaults and shoulders.
 	_add_omni("VaultSpill", Vector3(-2.2, 3.2, -3.1), Color("#7192bd"), 0.14, 4.0)
 	_add_omni("RearSpill", Vector3(1.7, 2.3, -5.0), Color("#4c6b94"), 0.07, 3.0)
 	_add_omni("ShoulderRim", Vector3(-0.7, 2.15, -1.8), Color("#7d9ec4"), 0.13, 2.0)
@@ -245,6 +355,41 @@ func _setup_lights() -> void:
 			Color("#ffe4b2"), 0.22, 0.95)
 	hand_bounce.light_cull_mask = 2
 	hand_bounce.light_volumetric_fog_energy = 0.0
+	# Broad, cool stone reflection separates bone/iron from the warm flames.
+	# Both reflections are independent of candle ownership and never relight a wick.
+	chapter_bounce = _add_omni("ChapterStoneReflection", Vector3(-0.95, 1.45, 0.52),
+			CHAPTER_REFLECTION[0], 0.07, 2.0)
+	chapter_bounce.omni_attenuation = 1.0
+	chapter_bounce.light_size = 0.42
+	chapter_bounce.light_specular = 0.30
+	chapter_bounce.light_cull_mask = 1
+	chapter_bounce.light_volumetric_fog_energy = 0.0
+	last_life_bounce = _add_omni("LastLifeStoneBounce", Vector3(-0.80, 1.40, 0.56),
+			CHAPTER_REFLECTION[0], 0.0, 1.85)
+	last_life_bounce.omni_attenuation = 1.0
+	last_life_bounce.light_size = 0.38
+	last_life_bounce.light_specular = 0.22
+	last_life_bounce.light_cull_mask = 3
+	last_life_bounce.light_volumetric_fog_energy = 0.0
+	# A grazing side return catches mask ridges, not a frontal facial key.
+	mask_reflex = SpotLight3D.new()
+	mask_reflex.name = "MaskSideReflection"
+	add_child(mask_reflex)
+	mask_reflex.transform = Transform3D(Basis.IDENTITY, Vector3(0.64, 1.85, -0.37)).looking_at(
+			Vector3(0.0, 1.53, -1.04), Vector3.UP)
+	mask_reflex.light_color = Color("#a6b5c8")
+	mask_reflex.light_energy = MASK_REFLECTION_ENERGY[0]
+	mask_reflex.light_specular = 0.18
+	mask_reflex.light_size = 0.20
+	mask_reflex.spot_range = 1.75
+	mask_reflex.spot_angle = 33.0
+	mask_reflex.spot_attenuation = 1.2
+	mask_reflex.spot_angle_attenuation = 1.6
+	mask_reflex.light_cull_mask = 1
+	mask_reflex.light_volumetric_fog_energy = 0.0
+	mask_reflex.shadow_enabled = true
+	mask_reflex.shadow_bias = 0.03
+	mask_reflex.shadow_normal_bias = 0.30
 
 
 func _add_omni(node_name: String, point: Vector3, color: Color, energy: float, reach: float) -> OmniLight3D:
@@ -255,6 +400,8 @@ func _add_omni(node_name: String, point: Vector3, color: Color, energy: float, r
 	light.light_energy = energy
 	light.omni_range = reach
 	light.omni_attenuation = 2.0
+	# The diorama has its own shaped light; room/candle spill must not flatten it.
+	light.light_cull_mask = 0xFFFFFFFF & ~(RouteView.MAP_LAYER | RouteView.PILGRIM_LAYER)
 	add_child(light)
 	return light
 
@@ -293,6 +440,7 @@ func _add_candles(model: Node) -> void:
 			contact.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(contact)
 		var near_table := absf(point.x) < 1.6 and point.z > -1.5
+		var life_lights: Array[OmniLight3D] = []
 		if near_table or candle_lights.size() < 3 or flames.size() % 3 == 0:
 			var energy := 0.28 if near_table else 0.10
 			# A small outward light sample avoids the wax blocking its own local spill.
@@ -308,17 +456,22 @@ func _add_candles(model: Node) -> void:
 				light.shadow_opacity = 0.8
 			candle_lights.append(light)
 			light_energies.append(energy)
+			if near_table:
+				life_lights.append(light)
 		if near_table:
 			# Local reflected spill reveals the base without removing the flame's shadows.
 			var bounce := _add_omni("CandleBaseBounce_%02d" % flames.size(),
 					Vector3(point.x, 0.96, point.z) + toward_player * 0.19, Color("#ffb85b"), 0.04, 0.60)
 			bounce.omni_attenuation = 1.2
+			life_lights.append(bounce)
 			if point.x < 0.0:
 				var rear_bounce := _add_omni("CandleRearBounce_01",
 						Vector3(-0.63, 1.35, 0.32), Color("#ffb85b"), 0.18, 1.05)
 				rear_bounce.omni_attenuation = 1.2
 				rear_bounce.light_cull_mask = 1
 				rear_bounce.light_volumetric_fog_energy = 0.0
+				life_lights.append(rear_bounce)
+			life_candles.register(flame, life_lights)
 
 
 func _setup_cards() -> void:
@@ -379,6 +532,30 @@ func _setup_post_process() -> void:
 	retro_material.shader = preload("res://shaders/retro.gdshader")
 	effect.material = retro_material
 	layer.add_child(effect)
+	chapter_veil = ColorRect.new()
+	chapter_veil.name = "ChapterVeil"
+	chapter_veil.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	chapter_veil.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	chapter_veil.color = Color(0, 0, 0, 0)
+	layer.add_child(chapter_veil)
+	chapter_title = RichTextLabel.new()
+	chapter_title.name = "ChapterTitle"
+	chapter_title.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	chapter_title.anchor_top = 0.39
+	chapter_title.anchor_bottom = 0.66
+	chapter_title.anchor_left = 0.08
+	chapter_title.anchor_right = 0.92
+	chapter_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	chapter_title.focus_mode = Control.FOCUS_NONE
+	chapter_title.bbcode_enabled = true
+	chapter_title.scroll_active = false
+	var font := SystemFont.new()
+	font.font_names = PackedStringArray(["Georgia", "Times New Roman", "Times"])
+	font.allow_system_fallback = true
+	chapter_title.add_theme_font_override("normal_font", font)
+	chapter_title.add_theme_color_override("default_color", Color("#d6bc85"))
+	chapter_title.visible = false
+	layer.add_child(chapter_title)
 
 
 func _setup_pause() -> void:
@@ -394,6 +571,7 @@ func _setup_pause() -> void:
 	pause_panel = PauseMenu.new()
 	layer.add_child(pause_panel)
 	pause_panel.resumed.connect(_on_resumed)
+	pause_panel.new_run_requested.connect(_on_new_run_requested)
 	pause_panel.menu_requested.connect(_show_title)
 	pause_panel.quit_requested.connect(_quit_game)
 
@@ -427,6 +605,11 @@ func _setup_audio() -> void:
 	combat_audio.name = "CombatAudio"
 	add_child(combat_audio)
 	combat_audio.route_props(ritual_props)
+	route_view.cue.connect(combat_audio.ritual)
+	table_view.cue.connect(combat_audio.ritual)
+	ritual_props.cue.connect(_on_prop_cue)
+	opponents.vocalize.connect(combat_audio.host_reaction)
+	pause_panel.cue.connect(combat_audio.menu)
 	audio = AudioStreamPlayer.new()
 	audio.name = "ChapelAir"
 	audio.process_mode = Node.PROCESS_MODE_PAUSABLE
@@ -442,6 +625,12 @@ func _setup_audio() -> void:
 	card_sound.max_polyphony = 1
 	card_sound.bus = combat_audio.effects_bus
 	add_child(card_sound)
+
+
+func _on_prop_cue(action: String, point: Vector3) -> void:
+	combat_audio.ritual(action, point)
+	if action in ["scale_lift", "bell_lift"]:
+		combat_audio.host_reaction(opponents._foe, "effort", opponents.voice_point())
 
 
 func _setup_settings() -> void:
@@ -493,66 +682,121 @@ func _save_settings() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	var pause_requested := event.is_action_pressed("pause")
-	if view_state == ViewState.RESULT:
-		if pause_requested:
-			_show_title()
+	if _handle_pause_input(event):
 		get_viewport().set_input_as_handled()
 		return
-	if not _can_interact(pause_requested):
-		_cancel_inspect_hold()
+	if _block_flying_input() and not (event is InputEventMouseMotion):
 		get_viewport().set_input_as_handled()
 		return
-	if pause_requested:
-		_set_paused(not get_tree().paused)
-		get_viewport().set_input_as_handled()
-		return
-	if combat_active:
+	if not _can_interact() or combat_active:
 		_cancel_inspect_hold()
 		get_viewport().set_input_as_handled()
 		return
 	if book.active():
-		_cancel_inspect_hold()
-		if event.is_action_pressed("inspect_card"):
-			book.close()
-		elif event is InputEventMouseButton and event.pressed:
-			if event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-				book.turn(1)
-			elif event.button_index == MOUSE_BUTTON_WHEEL_UP:
-				book.turn(-1)
-			elif event.is_action_pressed("select_card"):
-				book.click_page(event.position)
-		get_viewport().set_input_as_handled()
+		_handle_book_input(event)
+	elif view_state == ViewState.ROUTE:
+		_handle_route_input(event)
+	elif not _handle_inspection_input(event) and not _handle_table_input(event):
 		return
+	get_viewport().set_input_as_handled()
+
+
+func _handle_pause_input(event: InputEvent) -> bool:
+	var pause_requested := event.is_action_pressed("pause")
+	if view_state == ViewState.RESULT:
+		if pause_requested:
+			_show_title()
+			if event is InputEventKey:
+				combat_audio.menu("back")
+		return true
+	# Esc must remain available even while the camera is travelling or a life
+	# is being lost; the gameplay readiness gate only blocks gameplay events.
+	if pause_requested and view_state in [ViewState.PLAYING, ViewState.ROUTE,
+			ViewState.STARTING, ViewState.EXTINGUISH, ViewState.TRAVELLING,
+			ViewState.SETTING, ViewState.CLEARING, ViewState.CHANGING, ViewState.RETURNING,
+			ViewState.OFFERING, ViewState.JOURNEY]:
+		_set_paused(not get_tree().paused)
+		if event is InputEventKey:
+			combat_audio.menu("pause" if get_tree().paused else "resume")
+		return true
+	return false
+
+
+func _handle_book_input(event: InputEvent) -> void:
+	_cancel_inspect_hold()
+	if event.is_action_pressed("inspect_card"):
+		book.close()
+	elif event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			book.turn(1)
+		elif event.button_index == MOUSE_BUTTON_WHEEL_UP:
+			book.turn(-1)
+		elif event.is_action_pressed("select_card"):
+			book.click_page(event.position)
+
+
+func _handle_route_input(event: InputEvent) -> void:
+	if not route_view.is_map() and route_view.reward_inspecting():
+		_cancel_inspect_hold()
+		if event.is_action_pressed("inspect_card") and route_view.inspection_open():
+			route_view.return_offer()
+			_play_card_sound(CARD_LOWER_SOUND)
+		return
+	if event.is_action_pressed("inspect_card") and route_view.is_map():
+		route_inspecting = not route_inspecting
+		route_view.inspect_cue(route_inspecting)
+	elif event.is_action_pressed("select_card") and event is InputEventMouseButton:
+		var offer := route_view.preview(event.position)
+		if not route_view.is_map() and offer >= 0:
+			_reward_hold_index = offer
+			_reward_hold_started_usec = Time.get_ticks_usec()
+		else:
+			_cancel_inspect_hold()
+			_click_route(event.position)
+	elif event.is_action_released("select_card") and not route_view.is_map() \
+			and event is InputEventMouseButton:
+		_update_reward_hold(true, event.position)
+	elif event.is_action_pressed("inspect_card"):
+		_cancel_inspect_hold()
+	elif event is InputEventMouseMotion and _reward_hold_index >= 0:
+		if route_view.preview(event.position) != _reward_hold_index:
+			_cancel_inspect_hold()
+
+
+func _handle_inspection_input(event: InputEvent) -> bool:
 	var inspect_pressed := event.is_action_pressed("inspect_card")
 	if inspecting:
 		if inspect_pressed:
+			table_view.return_inspection()
 			inspecting = false
 			inspected_kind = CardTableView.Target.NONE
 			inspected_index = -1
 			_clear_hover()
 			_play_card_sound(CARD_LOWER_SOUND)
-		get_viewport().set_input_as_handled()
-		return
+		return true
 	if inspect_pressed:
 		_cancel_inspect_hold()
-		get_viewport().set_input_as_handled()
-		return
-	if warden_motion:
-		if event is InputEventMouseMotion:
-			if event.screen_relative.length_squared() > 0.0:
-				warden_motion.note_activity()
-		elif event.is_pressed():
+		return true
+	return false
+
+
+func _handle_table_input(event: InputEvent) -> bool:
+	if event is InputEventMouseMotion:
+		if warden_motion and event.screen_relative.length_squared() > 0.0:
 			warden_motion.note_activity()
+	elif event.is_pressed():
+		if warden_motion:
+			warden_motion.note_activity()
+		opponents.note_activity()
 	var select_pressed := event.is_action_pressed("select_card")
 	if event.is_action_released("select_card"):
 		_update_inspect_hold(true)
-		get_viewport().set_input_as_handled()
-		return
+		return true
 	if event.is_action_pressed("center_view"):
 		_cancel_inspect_hold()
 		look_target = Vector2.ZERO
 		hand_motion = false
+		combat_audio.ritual("center", BOARD_POSITION)
 	if event is InputEventMouseMotion:
 		hand_motion = event.screen_relative.length_squared() > 0.0
 		var sensitivity := LOOK_SENSITIVITY * sensitivity_scale
@@ -567,10 +811,14 @@ func _unhandled_input(event: InputEvent) -> void:
 			_hold_inspects = can_inspect
 		else:
 			_click_table()
-		get_viewport().set_input_as_handled()
+		return true
+	return false
 
 
 func _click_table() -> void:
+	# Also used directly by the external probes, outside the input dispatcher.
+	if _block_flying_input():
+		return
 	hand_motion = false
 	match hovered_kind:
 		CardTableView.Target.BOOK:
@@ -580,6 +828,7 @@ func _click_table() -> void:
 			_switch_mouse_mode(false)
 		CardTableView.Target.BELL:
 			if table.begin_turn_end():
+				run.save_run(table)
 				combat_active = true
 				combat_step = null
 				combat_clock = 0.0
@@ -591,28 +840,41 @@ func _click_table() -> void:
 				bell_look_remaining = BELL_LOOK_HOLD
 				look_target = look_smoothed
 				ritual_props.ring()
+				opponents.react("bell", RitualProps.SCALE_POSITION + Vector3(0, 0.24, 0))
 				table_view.refresh_stats()
 		CardTableView.Target.DECK:
 			if not table.draw(hovered_index).is_empty():
+				run.save_run(table)
 				table_view.drawn(hovered_index)
 				_play_card_sound(CARD_LIFT_SOUND)
 				_clear_hover()
 			else:
 				table_view.refuse_draw(hovered_index)
+				combat_audio.ritual("refuse", table_view.deck_targets[hovered_index].global_position)
 		CardTableView.Target.HAND:
 			if table.needs_draw:
+				combat_audio.ritual("refuse", BOARD_POSITION)
 				return
 			selected_card = -1 if selected_card == hovered_index else hovered_index
 			offerings.clear()
 			_play_card_sound(CARD_PLACE_SOUND if selected_card < 0 else CARD_LIFT_SOUND)
-			if warden_motion and selected_card >= 0:
-				warden_motion.look_at_card(table_view.to_global(table_view.hand_homes[selected_card].origin))
+			if selected_card >= 0:
+				var point := table_view.to_global(table_view.hand_homes[selected_card].origin)
+				if warden_motion and run.foe() == "warden":
+					warden_motion.look_at_card(point)
+				opponents.look_at_card(point)
 		CardTableView.Target.LANE:
 			if selected_card < 0 or table.needs_draw:
 				return
 			if table.play(selected_card, hovered_index, offerings):
+				run.save_run(table)
 				table_view.played(selected_card, hovered_index, offerings)
 				combat_audio.sacrificed(offerings)
+				if not offerings.is_empty():
+					var point := Vector3.ZERO
+					for victim in offerings:
+						point += table_view.to_global(table_view.lane_homes[victim].origin)
+					opponents.react("sacrifice", point / offerings.size())
 				selected_card = -1
 				offerings.clear()
 				_clear_hover()
@@ -624,6 +886,49 @@ func _click_table() -> void:
 					and offerings.size() < table.cost(table.hand[selected_card]):
 				offerings.append(hovered_index)
 				_play_card_sound(CARD_LIFT_SOUND)
+			else:
+				combat_audio.ritual("refuse", BOARD_POSITION)
+
+
+func _click_route(screen: Vector2) -> void:
+	if route_view.busy():
+		return
+	var index := route_view.pick(screen)
+	var accepted := false
+	if index != -2:
+		var was_map := run.stage == RunState.Stage.MAP
+		var previous_chapter := run.chapter
+		if run.stage == RunState.Stage.MAP:
+			accepted = run.choose(index, table)
+		elif run.stage == RunState.Stage.REWARD:
+			accepted = run.take(index)
+		if accepted:
+			var choice_point := route_view.choice_point(index)
+			run.save_run(table)
+			if was_map:
+				view_state = ViewState.TRAVELLING
+				route_inspecting = false
+				_clear_hover()
+				route_view.begin_walk(index)
+				_switch_mouse_mode(false)
+			else:
+				if previous_chapter in [1, 2] and run.chapter == previous_chapter + 1:
+					_begin_scroll_return(ViewState.JOURNEY)
+				else:
+					_begin_scroll_return(ViewState.ROUTE)
+				combat_audio.ritual("skip" if index == -1 else "take", choice_point)
+			return
+	# The book remains a physical, readable object beside the route.
+	var origin := camera.project_ray_origin(screen)
+	var end := origin + camera.project_ray_normal(screen) * 4.0
+	var ray := PhysicsRayQueryParameters3D.create(origin, end, 2)
+	ray.collide_with_areas = true
+	ray.collide_with_bodies = false
+	var hit := get_world_3d().direct_space_state.intersect_ray(ray)
+	if not hit.is_empty() and int(hit.collider.get_meta("target_kind")) == CardTableView.Target.BOOK:
+		book.open()
+		_clear_hover()
+		_switch_mouse_mode(false)
 
 
 func _can_hold_inspect() -> bool:
@@ -638,6 +943,26 @@ func _cancel_inspect_hold() -> void:
 	_hold_index = -1
 	_hold_started_usec = 0
 	_hold_inspects = false
+	_reward_hold_index = -1
+	_reward_hold_started_usec = 0
+
+
+func _update_reward_hold(released: bool = false, screen: Vector2 = Vector2.INF) -> void:
+	if _reward_hold_index < 0:
+		return
+	var point := get_viewport().get_mouse_position() if screen == Vector2.INF else screen
+	var index := _reward_hold_index
+	if not _can_interact() or view_state != ViewState.ROUTE or book.active() \
+			or route_view.preview(point) != index:
+		_cancel_inspect_hold()
+		return
+	if Time.get_ticks_usec() - _reward_hold_started_usec >= INSPECT_HOLD_USEC:
+		_cancel_inspect_hold()
+		route_view.inspect_offer(index)
+		_play_card_sound(CARD_INSPECT_SOUND)
+	elif released:
+		_cancel_inspect_hold()
+		_click_route(point)
 
 
 func _update_inspect_hold(released: bool = false) -> void:
@@ -709,40 +1034,91 @@ func _turn_pitch(movement: float) -> void:
 
 
 func _process(delta: float) -> void:
+	_update_frame_limit()
 	if not get_tree().paused and view_state != ViewState.QUITTING:
 		elapsed += delta
 		_update_audio(delta)
-		if warden_motion:
+		combat_audio.advance_voices(delta)
+		if warden_motion and shown_chapter == 3:
 			warden_motion.update(delta, view_state == ViewState.PLAYING and selected_card < 0
 					and not inspecting and not combat_active)
 		_update_camera(delta)
-		if view_state == ViewState.PLAYING:
-			_advance_combat(delta)
-		table_view.strike_elapsed = combat_clock if combat_active else 0.0
-		inspection_light.visible = inspecting
-		hand_bounce.visible = not inspecting
-		table_view.animate(delta, selected_card, offerings, hovered_kind, hovered_index,
-				inspected_kind, inspected_index, camera)
-		ritual_props.animate(delta, view_state == ViewState.PLAYING and table.can_ring() and not combat_active,
-				hovered_kind == CardTableView.Target.BELL)
-		var was_reading := book.active()
-		book.animate(delta, view_state == ViewState.PLAYING and not inspecting
-				and not combat_active and hovered_kind == CardTableView.Target.BOOK)
-		if was_reading and not book.active():
-			_clear_hover()
-			_switch_mouse_mode(view_state == ViewState.PLAYING)
+		_advance_phase(delta)
+		_advance_gameplay(delta)
+		_animate_tabletop(delta)
 		_update_fire()
 		retro_material.set_shader_parameter("clock", elapsed)
 	var can_interact := _can_interact()
-	aim_dot.visible = can_interact and not inspecting and not combat_active and not book.active()
+	aim_dot.visible = can_interact and view_state == ViewState.PLAYING \
+			and not inspecting and not combat_active and not book.active()
 	aim_dot.set_targeted(aim_dot.visible and hovered_kind != CardTableView.Target.NONE)
 	inspection_note.visible = can_interact and inspecting \
 			and not table_view.inspected_id(inspected_kind, inspected_index).is_empty()
 
 
+func _advance_phase(delta: float) -> void:
+	match view_state:
+		ViewState.EXTINGUISH:
+			_update_extinguish(delta)
+		ViewState.SETTING:
+			_advance_setting(delta)
+		ViewState.CLEARING:
+			_advance_clearing(delta)
+		ViewState.CHANGING:
+			_advance_chapter_change(delta)
+		ViewState.JOURNEY:
+			_advance_journey(delta)
+		ViewState.RETURNING:
+			_advance_scroll_return(delta)
+		ViewState.OFFERING:
+			_advance_offering(delta)
+
+
+func _advance_gameplay(delta: float) -> void:
+	var host_blocked := book.active() or inspecting or route_view.reward_inspecting() \
+			or view_state not in [ViewState.PLAYING, ViewState.CLEARING, ViewState.EXTINGUISH]
+	opponents.set_context(view_state == ViewState.PLAYING and selected_card < 0
+			and offerings.is_empty() and not combat_active and not host_blocked, host_blocked)
+	opponents.update(delta, extinguish_lean)
+	life_candles.update(delta, camera)
+	if view_state == ViewState.PLAYING:
+		if table.result != 0 and not combat_active:
+			_finish_battle()
+		else:
+			_advance_combat(delta)
+	if not book.active() and (view_state in [ViewState.ROUTE, ViewState.TRAVELLING]
+			or (view_state == ViewState.STARTING and start_destination == ViewState.ROUTE)):
+		route_view.update(delta, view_state == ViewState.ROUTE)
+		_update_reward_hold()
+
+
+func _animate_tabletop(delta: float) -> void:
+	table_view.strike_elapsed = combat_clock if combat_active else 0.0
+	inspection_light.visible = inspecting or route_view.reward_inspecting()
+	hand_bounce.visible = not inspecting
+	# finish_battle may already have redealt the model while the old visual
+	# hand is deliberately held for the candle scene.
+	if view_state not in [ViewState.EXTINGUISH, ViewState.SETTING, ViewState.CLEARING] \
+			and table_view.visible:
+		table_view.animate(delta, selected_card, offerings, hovered_kind, hovered_index,
+				inspected_kind, inspected_index, camera)
+	ritual_props.animate(delta, view_state == ViewState.PLAYING and table.can_ring() and not combat_active,
+			hovered_kind == CardTableView.Target.BELL)
+	var was_reading := book.active()
+	book.animate(delta, view_state in [ViewState.PLAYING, ViewState.ROUTE] and not inspecting
+			and not combat_active and hovered_kind == CardTableView.Target.BOOK)
+	if was_reading and not book.active():
+		_clear_hover()
+		_switch_mouse_mode(_capture_game_mouse())
+
+
 func _physics_process(_delta: float) -> void:
-	if not _can_interact() or inspecting or combat_active or book.active():
-		_cancel_inspect_hold()
+	if _block_flying_input():
+		return
+	if not _can_interact() or view_state != ViewState.PLAYING \
+			or inspecting or combat_active or book.active():
+		if view_state != ViewState.ROUTE or not _can_interact() or book.active():
+			_cancel_inspect_hold()
 		_clear_hover()
 		return
 	var previous_hand: MeshInstance3D = table_view.hand_cards[hovered_index] \
@@ -774,6 +1150,14 @@ func _physics_process(_delta: float) -> void:
 	_update_inspect_hold()
 
 
+func _block_flying_input() -> bool:
+	if view_state != ViewState.PLAYING or not table_view.busy():
+		return false
+	_cancel_inspect_hold()
+	_clear_hover()
+	return true
+
+
 func _advance_combat(delta: float) -> void:
 	if not combat_active:
 		return
@@ -791,7 +1175,7 @@ func _advance_combat(delta: float) -> void:
 			table_view.finish_step()
 			table_view.sync_opposition(true)
 			if table.result != 0:
-				_show_result()
+				_finish_battle()
 		return
 	if not combat_impacted and combat_clock >= CardMotion.impact_at(combat_step):
 		combat_impacted = true
@@ -799,10 +1183,14 @@ func _advance_combat(delta: float) -> void:
 		table_view.impact_step(combat_step)
 		combat_audio.impact_step(combat_step, combat_defender_id)
 		if combat_step.kind == "hit":
-			if combat_step.card_id in ["executioner", "stone_guardian"]:
+			var heavy := CardTable.mechanic(combat_step.card_id) in ["executioner", "stone_guardian"]
+			if heavy:
 				table_kick = 0.003
+			if heavy or combat_step.amount >= 3:
+				opponents.react("heavy_attack")
 			if combat_step.direct:
 				ritual_props.score(table.balance, combat_step.amount, combat_step.enemy)
+				opponents.react("balance", RitualProps.SCALE_POSITION + Vector3(0, 0.24, 0))
 	var duration := CardMotion.duration(combat_step)
 	if combat_step.kind == "hit" and combat_step.direct and combat_impacted:
 		duration = maxf(duration, combat_impact_clock + RitualProps.SCORE_DURATION)
@@ -818,6 +1206,8 @@ func _next_combat_step() -> void:
 	combat_impact_clock = 0.0
 	combat_defender_id = ""
 	if combat_step != null:
+		if combat_step.kind == "done":
+			run.save_run(table)
 		table_view.begin_step(combat_step)
 		# The model has already removed casualties, but the view still owns their identity.
 		if combat_step.kind == "hit" and is_instance_valid(table_view.struck):
@@ -825,21 +1215,441 @@ func _next_combat_step() -> void:
 		combat_audio.begin_step(combat_step, combat_defender_id)
 
 
-func _show_result() -> void:
+func _show_result(result: int) -> void:
 	view_state = ViewState.RESULT
 	start_elapsed = 0.0
 	start_from = camera.transform
+	start_fov = camera.fov
 	_clear_hover()
 	inspecting = false
 	inspected_kind = CardTableView.Target.NONE
 	inspected_index = -1
 	inspection_note.visible = false
 	_switch_mouse_mode(false)
-	pause_panel.set_open(true, false, table.result)
+	pause_panel.set_open(true, false, result)
+
+
+func _finish_battle() -> void:
+	var before := run.lives
+	run.finish_battle(table)
+	run.save_run(table)
+	if run.lives < before:
+		_reset_transients()
+		opponents.react("host_won")
+		combat_audio.ritual("lose", Vector3(0, 0.87, 0))
+		view_state = ViewState.EXTINGUISH
+		extinguish_clock = 0.0
+		extinguish_from = camera.transform
+		extinguish_fov = camera.fov
+		var wick := life_candles.begin_loss(run.lives)
+		# The left candle sits outside the centred board view. Turn the camera
+		# toward its real wick, not toward a hardcoded centre-screen approximation.
+		var eye := BOARD_POSITION + Vector3(wick.x * 0.14, -0.035, -0.025)
+		extinguish_focus = Transform3D(Basis.IDENTITY, eye).looking_at(
+				wick + Vector3(0, 0.045, 0), Vector3.UP)
+		_switch_mouse_mode(false)
+	elif run.stage == RunState.Stage.WON:
+		life_candles.sync(run.lives)
+		_begin_clearing(1)
+		opponents.react("host_lost")
+		combat_audio.ritual("win", Vector3(0, 0.87, 0))
+		if run.lives > before:
+			combat_audio.ritual("relight", life_candles._candles[0].flame.global_position)
+	else:
+		_begin_clearing(0)
+		opponents.react("host_lost")
+		combat_audio.ritual("win", Vector3(0, 0.87, 0))
+
+
+func _update_extinguish(delta: float) -> void:
+	var before := extinguish_clock
+	extinguish_clock += delta
+	var t := extinguish_clock
+	var approach := smoothstep(0.0, 1.05, t)
+	var withdraw := smoothstep(2.65, 4.0, t)
+	var board := Transform3D(Basis.from_euler(Vector3(BOARD_PITCH, 0, 0)), BOARD_POSITION)
+	camera.transform = extinguish_from.interpolate_with(extinguish_focus, approach).interpolate_with(
+			board, withdraw)
+	camera.fov = lerpf(lerpf(extinguish_fov, 49.0, approach), GAME_FOV, withdraw)
+	extinguish_lean = smoothstep(0.6, 1.45, t) * (1.0 - smoothstep(2.05, 3.35, t))
+	life_candles.fade_loss(smoothstep(1.48, 1.83, t))
+	if before < 1.48 and t >= 1.48:
+		var candle: Dictionary = life_candles._candles[clampi(1 - run.lives, 0, 1)]
+		combat_audio.ritual("extinguish", candle.flame.global_position)
+	if t >= 4.1:
+		extinguish_lean = 0.0
+		if run.stage == RunState.Stage.LOST:
+			_begin_clearing(-1)
+		else:
+			_begin_clearing(0)
+
+
+func _reset_transients(stop_audio: bool = true) -> void:
+	opponents.cancel_reactions()
+	card_sound.stop()
+	card_sound.stream = null
+	if stop_audio:
+		combat_audio.reset()
+	book.reset()
+	combat_active = false
+	combat_step = null
+	combat_clock = 0.0
+	combat_impacted = false
+	combat_impact_clock = 0.0
+	combat_defender_id = ""
+	bell_look_remaining = 0.0
+	table_kick = 0.0
+	selected_card = -1
+	offerings.clear()
+	_clear_hover()
+	_cancel_inspect_hold()
+	inspecting = false
+	inspected_kind = CardTableView.Target.NONE
+	inspected_index = -1
+	inspection_light.visible = false
+	inspection_note.visible = false
+	look_target = Vector2.ZERO
+	look_smoothed = Vector2.ZERO
+	extinguish_lean = 0.0
+	chapter_veil.color.a = 0.0
+	chapter_title.hide()
+	chapter_title.text = ""
+	journey_swapped = false
+	route_inspecting = false
+	route_zoom = 0.0
+	if warden_motion:
+		warden_motion.reset_reactions()
+
+
+func _present_stage(travel: bool = false, keep_sound: bool = false,
+		animate_scroll: bool = false) -> void:
+	var from := camera.transform
+	var from_fov := camera.fov
+	var relit := life_candles.last_life_gain() > 0.0 and run.lives == 2
+	_apply_chapter(run.chapter)
+	_reset_transients(not keep_sound)
+	route_view.dismiss()
+	opponents.select(run.foe())
+	life_candles.sync(run.lives)
+	if relit:
+		combat_audio.ritual("relight", life_candles._candles[0].flame.global_position)
+	if run.stage == RunState.Stage.BATTLE:
+		table_view.reset(table)
+		table_view.show()
+		ritual_props.reset(table.balance, table.player_damage)
+		ritual_props.place(1.0, 1.0)
+		ritual_props.show()
+		# The snapshot at the start of the bell is authoritative until done.
+		# Leaving mid-animation never overwrites it with a half-applied step.
+		combat_active = table.resolving
+		view_state = ViewState.PLAYING
+	else:
+		table_view.hide()
+		ritual_props.reset()
+		ritual_props.place(0.0, 0.0)
+		ritual_props.hide()
+		# Continuation presents the already committed state, never another opening.
+		if animate_scroll:
+			_start_scroll_offering(0.0)
+			return
+		route_view.present(run, false, false)
+		view_state = ViewState.ROUTE
+		travel = true
+	var destination := _route_camera_pose() if view_state == ViewState.ROUTE else _board_camera_pose()
+	var destination_fov := _route_fov() if view_state == ViewState.ROUTE else GAME_FOV
+	if travel:
+		start_destination = view_state
+		view_state = ViewState.STARTING
+		start_elapsed = 0.0
+		start_from = from
+		start_fov = from_fov
+		start_to = destination
+		start_to_fov = destination_fov
+	else:
+		camera.transform = destination
+		camera.fov = destination_fov
+	_switch_mouse_mode(_capture_game_mouse())
+	_update_fire()
+
+
+func _apply_chapter(chapter: int) -> void:
+	chapter = clampi(chapter, 1, 3)
+	if shown_chapter != chapter:
+		chapter_table.set_chapter(chapter)
+		ritual_props.set_chapter(chapter)
+		shown_chapter = chapter
+	if book:
+		book.set_chapter(chapter)
+		book.set_collection(run, table)
+	table_view.chapter = chapter
+	chapter_bounce.light_color = CHAPTER_REFLECTION[chapter - 1]
+	chapter_bounce.light_energy = CHAPTER_REFLECTION_ENERGY[chapter - 1]
+	chapter_bounce.light_specular = 0.22 if chapter == 3 else 0.30
+	last_life_bounce.light_color = CHAPTER_REFLECTION[chapter - 1]
+	mask_reflex.light_energy = MASK_REFLECTION_ENERGY[chapter - 1]
+
+
+func _on_route_arrived() -> void:
+	if view_state != ViewState.TRAVELLING:
+		return
+	combat_audio.ritual("land", route_view._pilgrim.global_position)
+	_begin_scroll_return(ViewState.SETTING)
+
+
+func _capture_stage_start() -> void:
+	stage_clock = 0.0
+	stage_from = camera.transform
+	stage_fov = camera.fov
+
+
+func _begin_setting() -> void:
+	_reset_transients(false)
+	view_state = ViewState.SETTING
+	_capture_stage_start()
+	_apply_chapter(run.chapter)
+	table_view.reset(table)
+	table_view.begin_placement(camera, false, _board_camera_pose(), GAME_FOV)
+	table_view.animate_placement(-SET_DECK_START)
+	table_view.show()
+	ritual_props.reset(table.balance, table.player_damage)
+	ritual_props.prepare_placement(camera, false, _board_camera_pose(), GAME_FOV)
+	ritual_props.place(0.0, 0.0)
+	ritual_props.show()
+	_switch_mouse_mode(false)
+
+
+func _advance_setting(delta: float) -> void:
+	stage_clock += delta
+	var t := stage_clock
+	ritual_props.place(inverse_lerp(SET_SCALE_START, SET_SCALE_END, t),
+			inverse_lerp(SET_BELL_START, SET_BELL_END, t))
+	table_view.animate_placement(t - SET_DECK_START)
+	var ready := maxf(SET_BELL_END, maxf(SET_SCALE_END,
+			SET_DECK_START + CardTableView.DEAL_START + table_view.cards_duration()))
+	if t >= ready + SET_INPUT_DELAY:
+		table_view.finish_placement()
+		ritual_props.finish_placement()
+		view_state = ViewState.PLAYING
+		_switch_mouse_mode(true)
+
+
+func _begin_clearing(result: int) -> void:
+	_reset_transients()
+	view_state = ViewState.CLEARING
+	clear_result = result
+	_capture_stage_start()
+	table_view.begin_placement(camera, true)
+	ritual_props.prepare_placement(camera, true)
+	_switch_mouse_mode(false)
+
+
+func _advance_clearing(delta: float) -> void:
+	stage_clock += delta
+	var t := stage_clock
+	table_view.animate_placement(t)
+	var gathered := table_view.cards_duration()
+	ritual_props.place(1.0 - inverse_lerp(gathered + CLEAR_SCALE_START, gathered + CLEAR_SCALE_END, t),
+			1.0 - inverse_lerp(gathered + CLEAR_BELL_START, gathered + CLEAR_BELL_END, t))
+	var cleared := maxf(CLEAR_SCALE_END, maxf(CLEAR_BELL_END, CardTableView.DECK_COLLECT_DELAY \
+			+ CardTableView.DECK_STAGGER + CardTableView.DECK_RETRACT_DURATION))
+	if t >= gathered + cleared + CLEAR_FINISH_DELAY:
+		table_view.hide()
+		ritual_props.hide()
+		ritual_props.finish_placement()
+		if clear_result != 0:
+			_show_result(clear_result)
+		elif run.stage == RunState.Stage.BATTLE:
+			_begin_setting()
+		else:
+			_present_stage(true, true, true)
+
+
+func _advance_offering(delta: float) -> void:
+	stage_clock += delta
+	route_view.update(delta, false)
+	_update_scroll_camera(delta)
+	chapter_veil.color.a = move_toward(chapter_veil.color.a, 0.0, delta / 0.65)
+	if not route_view.busy():
+		view_state = ViewState.ROUTE
+		input_ready_frame = Engine.get_process_frames() + 2
+		Input.flush_buffered_events()
+		_switch_mouse_mode(false)
+
+
+func _begin_chapter_change() -> void:
+	# run.take() is already saved, but the outgoing host still owns its scroll.
+	if route_view.visible:
+		_begin_scroll_return(ViewState.CHANGING)
+		return
+	_reset_transients()
+	combat_audio.ritual("chapter", Vector3(0, 0.87, 0))
+	view_state = ViewState.CHANGING
+	_capture_stage_start()
+	_switch_mouse_mode(false)
+
+
+func _begin_scroll_return(destination: int) -> void:
+	_reset_transients(false)
+	view_state = ViewState.RETURNING
+	stage_clock = 0.0
+	return_destination = destination
+	scroll_return_duration = route_view.retract_duration()
+	route_view.retract(0.0)
+	_switch_mouse_mode(false)
+
+
+func _advance_scroll_return(delta: float) -> void:
+	stage_clock += delta
+	route_view.retract(clampf(stage_clock / scroll_return_duration, 0.0, 1.0))
+	_update_scroll_camera(delta)
+	if stage_clock < scroll_return_duration:
+		return
+	route_view.dismiss()
+	match return_destination:
+		ViewState.SETTING:
+			_begin_setting()
+		ViewState.CHANGING:
+			_begin_chapter_change()
+		ViewState.JOURNEY:
+			_begin_journey()
+		ViewState.ROUTE:
+			_present_stage(false, true, true)
+
+
+func _update_scroll_camera(delta: float) -> void:
+	var hands := Transform3D(Basis.IDENTITY, BOARD_POSITION).looking_at(
+			Vector3(0, 1.10, -0.70), Vector3.UP)
+	var choice := route_view.reward_camera_weight()
+	var destination := hands.interpolate_with(_route_camera_pose(), choice)
+	var follow := 1.0 - exp(-delta * 9.0)
+	camera.transform = camera.transform.interpolate_with(destination, follow)
+	camera.fov = lerpf(camera.fov, lerpf(GAME_FOV, _route_fov(), choice), follow)
+
+
+func _advance_chapter_change(delta: float) -> void:
+	# Even a long first frame must render the opaque swap before revealing it.
+	var was_black := chapter_veil.color.a >= 1.0
+	stage_clock = minf(stage_clock + delta, 0.36)
+	var t := stage_clock
+	chapter_veil.color.a = smoothstep(0.0, 0.34, t)
+	if t >= 0.36 and was_black:
+		_swap_chapter_scene()
+		_start_scroll_offering(1.0)
+
+
+func _swap_chapter_scene() -> void:
+	# Both chapter-entry paths call this once, behind a rendered black frame.
+	table_view.hide()
+	ritual_props.hide()
+	route_view.dismiss()
+	table.reset()
+	_apply_chapter(run.chapter)
+	table_view.reset(table)
+	book.reset()
+	ritual_props.reset()
+	ritual_props.place(0.0, 0.0)
+	opponents.select(run.foe())
+	life_candles.sync(run.lives)
+
+
+func _start_scroll_offering(veil_alpha: float) -> void:
+	# Do not reset/reselect the host already revealed during the waking shot.
+	chapter_title.hide()
+	chapter_title.text = ""
+	route_view.present(run, false, true)
+	view_state = ViewState.OFFERING
+	stage_clock = 0.0
+	chapter_veil.color.a = veil_alpha
+	_switch_mouse_mode(false)
+	_update_fire()
+
+
+func _begin_journey() -> void:
+	# Only the accepted, already saved inheritance branch reaches this state.
+	# The outgoing scroll has finished and is dismissed before this clock starts.
+	_reset_transients()
+	view_state = ViewState.JOURNEY
+	_capture_stage_start()
+	table_view.hide()
+	ritual_props.hide()
+	chapter_title.text = "[center][font_size=22]Глава %s[/font_size]\n\n[font_size=32]%s[/font_size][/center]" % [
+			["I", "II", "III"][run.chapter - 1], RunState.CHAPTERS[run.chapter - 1]]
+	_switch_mouse_mode(false)
+
+
+func _journey_desk_pose() -> Transform3D:
+	# Eye remains above the real .78 m tabletop, never inside the wood.
+	return Transform3D(Basis.from_euler(Vector3(-1.12, -0.035, 0.045)), Vector3(0.08, 0.89, 0.48))
+
+
+func _advance_journey(delta: float) -> void:
+	var before := stage_clock
+	var was_black := chapter_veil.color.a >= 1.0
+	stage_clock = minf(stage_clock + delta, JOURNEY_DURATION)
+	# Keep one fully opaque rendered frame before selecting the new room/host.
+	if not journey_swapped and stage_clock >= JOURNEY_BLACK:
+		if not was_black:
+			stage_clock = JOURNEY_BLACK
+		else:
+			_swap_chapter_scene()
+			route_view.prepare_map(run)
+			journey_swapped = true
+	var t := stage_clock
+	for mark: Array in [[JOURNEY_STEP, "step"], [JOURNEY_BLOW, "blow"],
+			[JOURNEY_DESK, "desk"], [JOURNEY_WAKE, "wake"]]:
+		if before < float(mark[0]) and t >= float(mark[0]):
+			var point := camera.global_position + Vector3(0.36, -0.65, 1.15)
+			if mark[1] == "desk":
+				point = Vector3(0.08, 0.78, 0.42)
+			elif mark[1] == "wake":
+				point = _journey_desk_pose().origin
+			combat_audio.journey(mark[1], point)
+	if before < JOURNEY_HOST and t >= JOURNEY_HOST:
+		combat_audio.host_reaction(opponents._foe, "wake", opponents.voice_point())
+	var host_view := Transform3D(Basis.IDENTITY, BOARD_POSITION).looking_at(Vector3(0, 1.40, -1.2), Vector3.UP)
+	var desk := _journey_desk_pose()
+	if not journey_swapped:
+		opponents.departure_look(smoothstep(0.0, 0.65, t))
+	var seated := stage_from.interpolate_with(host_view, smoothstep(0.0, 0.65, t))
+	camera.transform = seated.interpolate_with(desk, smoothstep(JOURNEY_BLOW, JOURNEY_BLACK, t)) \
+			if t < JOURNEY_WAKE else desk.interpolate_with(host_view,
+					smoothstep(JOURNEY_WAKE + 0.35, JOURNEY_WAKE + 1.70, t))
+	camera.fov = lerpf(stage_fov, GAME_FOV, smoothstep(0.0, 0.65, t))
+	chapter_veil.color.a = smoothstep(1.50, JOURNEY_BLACK, t) \
+			* (1.0 - smoothstep(JOURNEY_WAKE, JOURNEY_WAKE + 0.45, t))
+	chapter_title.visible = chapter_veil.color.a >= 1.0
+	chapter_title.modulate.a = smoothstep(2.28, JOURNEY_TITLE_IN, t) \
+			* (1.0 - smoothstep(JOURNEY_TITLE_OUT, JOURNEY_WAKE, t))
+	if t >= JOURNEY_DURATION:
+		_start_scroll_offering(0.0)
+
+
+func _board_camera_pose() -> Transform3D:
+	return Transform3D(Basis.from_euler(Vector3(BOARD_PITCH, 0, 0)), BOARD_POSITION)
+
+
+func _route_camera_pose() -> Transform3D:
+	return Transform3D(Basis.from_euler(MAP_ROTATION), MAP_POSITION) \
+			if route_view.is_map() else Transform3D(
+					Basis.from_euler(REWARD_CAMERA_ROTATION), REWARD_CAMERA_POSITION)
+
+
+func _route_fov() -> float:
+	return _map_fov() if route_view.is_map() else REWARD_FOV
+
+
+func _map_fov(inspected: bool = false) -> float:
+	if inspected:
+		return MAP_INSPECT_FOV
+	var area := get_viewport().get_visible_rect().size
+	var aspect := area.x / maxf(1.0, area.y)
+	# Keep the normal shot's horizontal reach on 16:10, including the real book.
+	var width_correction := clampf((16.0 / 9.0) / aspect, 1.0, 10.0 / 9.0)
+	return rad_to_deg(2.0 * atan(tan(deg_to_rad(MAP_FOV) * 0.5) * width_correction))
 
 
 func _update_camera(delta: float) -> void:
-	if book.active():
+	if book.active() or view_state in [ViewState.EXTINGUISH, ViewState.OFFERING, ViewState.RETURNING, ViewState.JOURNEY]:
 		return
 	table_kick *= exp(-delta * 18.0)
 	var breath := Vector3(sin(elapsed * 0.43) * 0.002, sin(elapsed * 0.71) * 0.003, 0.0)
@@ -853,16 +1663,32 @@ func _update_camera(delta: float) -> void:
 		start_elapsed = minf(start_elapsed + delta, START_DURATION)
 		var t := start_elapsed / START_DURATION
 		var weight := t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
-		var destination := Transform3D(
-				Basis.from_euler(TITLE_ROTATION if returning else Vector3(BOARD_PITCH, 0.0, 0.0)),
-				(TITLE_POSITION if returning else BOARD_POSITION) + breath)
+		var destination := Transform3D(Basis.from_euler(TITLE_ROTATION), TITLE_POSITION + breath) \
+				if returning else start_to
 		camera.transform = start_from.interpolate_with(destination, weight)
-		camera.fov = lerpf(GAME_FOV if returning else TITLE_FOV,
-				TITLE_FOV if returning else GAME_FOV, weight)
+		camera.fov = lerpf(start_fov,
+				TITLE_FOV if returning else start_to_fov, weight)
 		if not returning and start_elapsed >= START_DURATION:
-			view_state = ViewState.PLAYING
+			view_state = start_destination
 			input_ready_frame = Engine.get_process_frames() + 2
 			Input.flush_buffered_events()
+		return
+	if view_state in [ViewState.ROUTE, ViewState.TRAVELLING]:
+		var follow := 1.0 - exp(-delta * 9.0)
+		camera.transform = camera.transform.interpolate_with(_route_camera_pose(), follow)
+		route_zoom = move_toward(route_zoom, 1.0 if route_inspecting else 0.0, delta / 0.35)
+		var destination_fov := lerpf(_map_fov(), _map_fov(true), smoothstep(0.0, 1.0, route_zoom)) \
+				if route_view.is_map() else REWARD_FOV
+		camera.fov = lerpf(camera.fov, destination_fov, follow)
+		return
+	if view_state in [ViewState.CLEARING, ViewState.CHANGING]:
+		camera.transform = stage_from
+		camera.fov = stage_fov
+		return
+	if view_state == ViewState.SETTING:
+		var weight := smoothstep(0.10, 0.85, stage_clock)
+		camera.transform = stage_from.interpolate_with(_board_camera_pose(), weight)
+		camera.fov = lerpf(stage_fov, GAME_FOV, weight)
 		return
 	var follow_delta := delta
 	if bell_look_remaining > 0.0:
@@ -880,20 +1706,31 @@ func _update_camera(delta: float) -> void:
 	camera.fov = GAME_FOV
 
 
-func _can_interact(allow_paused: bool = false) -> bool:
-	return view_state == ViewState.PLAYING and (allow_paused or not get_tree().paused) \
+func _can_interact() -> bool:
+	return view_state in [ViewState.PLAYING, ViewState.ROUTE] \
+			and not get_tree().paused \
+			and (view_state != ViewState.ROUTE or not route_view.busy()) \
 			and Engine.get_process_frames() >= input_ready_frame
 
 
 func _update_fire() -> void:
 	for i in flames.size():
+		var level := life_candles.flame_level(flames[i])
+		flames[i].visible = level > 0.001
+		if level <= 0.001:
+			continue
 		var flicker := 1.0 + sin(elapsed * 3.7 + i * 2.71) * 0.025 + sin(elapsed * 6.1 + i) * 0.012
-		flames[i].scale = Vector3(1.0 / sqrt(flicker), flicker, 1.0)
+		flames[i].scale = Vector3(sqrt(level) / sqrt(flicker), flicker * level, 1.0)
 		flames[i].look_at(camera.global_position, Vector3.UP, true)
 		flame_materials[i].set_shader_parameter("clock", elapsed)
 	for i in candle_lights.size():
+		if life_candles.owns_light(candle_lights[i]):
+			continue
 		candle_lights[i].light_energy = light_energies[i] * (
 				1.0 + sin(elapsed * 0.91 + i * 2.71) * 0.016 + sin(elapsed * 1.73 + i) * 0.008)
+	life_candles.apply_lights(elapsed, candle_lights)
+	last_life_bounce.light_energy = LAST_LIFE_REFLECTION_ENERGY[maxi(1, shown_chapter) - 1] \
+			* life_candles.last_life_gain()
 
 
 func _update_audio(delta: float) -> void:
@@ -902,12 +1739,18 @@ func _update_audio(delta: float) -> void:
 			card_sound.playing or combat_audio.sounding() or ritual_props.sounding())
 	var duration := AMBIENCE_DUCK_IN if ducking else AMBIENCE_DUCK_OUT
 	ambience_duck = move_toward(ambience_duck, 1.0 if ducking else 0.0, delta / duration)
+	var unconscious := view_state == ViewState.JOURNEY \
+			and stage_clock >= JOURNEY_DESK and stage_clock < JOURNEY_WAKE
+	# Local gain only: menu/continuation releases it smoothly, never changes settings.
+	journey_ambience_gain = move_toward(journey_ambience_gain, 0.0 if unconscious else 1.0,
+			delta / (0.18 if unconscious else 0.75))
 	_apply_ambience_volume()
 
 
 func _apply_ambience_volume() -> void:
 	var duck_db := AMBIENCE_DUCK_DB * smoothstep(0.0, 1.0, ambience_duck)
-	audio.volume_linear = ambience_volume * smoothstep(0.0, 1.0, ambience_intro) * db_to_linear(duck_db)
+	audio.volume_linear = ambience_volume * smoothstep(0.0, 1.0, ambience_intro) \
+			* db_to_linear(duck_db) * journey_ambience_gain
 
 
 func _play_card_sound(stream: AudioStream, pitch: float = 1.0) -> void:
@@ -918,7 +1761,7 @@ func _play_card_sound(stream: AudioStream, pitch: float = 1.0) -> void:
 
 
 func _on_book_sound(action: String) -> void:
-	if view_state == ViewState.PLAYING and not get_tree().paused:
+	if view_state in [ViewState.PLAYING, ViewState.ROUTE] and not get_tree().paused:
 		combat_audio.book_sound(action, camera.global_position - camera.global_basis.z * 0.65)
 
 
@@ -937,18 +1780,27 @@ func _on_resumed() -> void:
 	if view_state == ViewState.TITLE:
 		_start_game()
 	elif view_state == ViewState.RESULT:
-		_show_title()
-		_start_game()
-	elif view_state == ViewState.PLAYING and get_tree().paused:
+		_start_game(true)
+	elif get_tree().paused:
 		_set_paused(false)
 
 
-func _start_game() -> void:
-	view_state = ViewState.STARTING
-	start_elapsed = 0.0
-	start_from = camera.transform
+func _on_new_run_requested() -> void:
+	_start_game(true)
+
+
+func _start_game(new_run: bool = false) -> void:
+	get_tree().paused = false
+	# _show_title already validated and loaded the complete snapshot.
+	var fresh := new_run or not can_continue
+	if fresh:
+		run.begin()
+		run.save_run(table)
 	pause_panel.set_open(false)
-	_switch_mouse_mode(true)
+	if fresh:
+		_begin_chapter_change()
+	else:
+		_present_stage(true)
 
 
 func _show_title() -> void:
@@ -957,45 +1809,47 @@ func _show_title() -> void:
 	view_state = ViewState.TITLE
 	# Keep buffered mouse events off the menu until the cursor mode is settled.
 	pause_panel.hide()
-	card_sound.stop()
-	card_sound.stream = null
-	combat_audio.reset()
-	book.reset()
 	get_tree().paused = false
-	combat_active = false
-	combat_step = null
-	combat_clock = 0.0
-	combat_impacted = false
-	combat_impact_clock = 0.0
-	combat_defender_id = ""
-	bell_look_remaining = 0.0
-	table_kick = 0.0
-	table.reset()
+	_reset_transients()
+	route_view.dismiss()
+	# Loading is also validation: the button cannot promise continuation of a
+	# corrupt file. Do not write here, especially during an in-flight bell.
+	can_continue = run.load_run(table)
+	if not can_continue:
+		table.reset()
+		run.path.clear()
+	_apply_chapter(run.chapter if can_continue else 3)
+	book.reset()
 	table_view.reset(table)
-	ritual_props.reset()
-	selected_card = -1
-	offerings.clear()
-	_clear_hover()
-	inspecting = false
-	inspected_kind = CardTableView.Target.NONE
-	inspected_index = -1
-	look_target = Vector2.ZERO
-	look_smoothed = Vector2.ZERO
-	inspection_light.visible = false
-	inspection_note.visible = false
-	if warden_motion:
-		warden_motion.reset_reactions()
+	table_view.visible = not can_continue or run.stage == RunState.Stage.BATTLE
+	ritual_props.visible = table_view.visible
+	if can_continue and run.stage == RunState.Stage.BATTLE:
+		ritual_props.reset(table.balance, table.player_damage)
+	else:
+		ritual_props.reset()
+	if table_view.visible:
+		ritual_props.place(1.0, 1.0)
+	else:
+		ritual_props.place(0.0, 0.0)
+	opponents.select(run.foe() if can_continue else "warden")
+	life_candles.sync(run.lives if can_continue else 2)
 	_switch_mouse_mode(false)
 	_update_camera(0.0)
 	_update_fire()
-	pause_panel.set_open(true, true)
+	pause_panel.set_open(true, true, 0, can_continue)
 
 
 func _set_paused(value: bool) -> void:
+	_cancel_inspect_hold()
 	get_tree().paused = value
 	pause_panel.set_open(value)
 	_clear_hover()
-	_switch_mouse_mode(not value and not book.active())
+	_switch_mouse_mode(not value and _capture_game_mouse())
+
+
+func _capture_game_mouse() -> bool:
+	return not book.active() and (view_state == ViewState.PLAYING or (
+			view_state == ViewState.STARTING and start_destination == ViewState.PLAYING))
 
 
 func _quit_game() -> void:
@@ -1005,6 +1859,7 @@ func _quit_game() -> void:
 	pause_panel.set_open(false)
 	_switch_mouse_mode(false)
 	audio.stop()
+	journey_ambience_gain = 1.0 # The source is already silent; no audible restore spike on exit.
 	card_sound.stop()
 	combat_audio.reset()
 	book.reset()

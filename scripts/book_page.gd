@@ -3,14 +3,11 @@ extends Node2D
 const CardTable := preload("res://scripts/card_table.gd")
 const Entries := preload("res://scripts/book_entries.gd")
 const CardGlyphs := preload("res://scripts/card_glyphs.gd")
+const ChapterStyle := preload("res://scripts/chapter_style.gd")
+const ChapterCards := preload("res://scripts/chapter_cards.gd")
+const RunState := preload("res://scripts/run_state.gd")
+const RouteInk := preload("res://scripts/route_ink.gd")
 const PAGE_SIZE := Vector2i(896, 1152)
-const IDS: Array[String] = [
-	"lost_soul", "mourner", "dead_choir",
-	"acolyte", "bell_ringer", "blind_monk", "confessor",
-	"possessed", "executioner", "faceless", "thorn_martyr",
-	"grave_worm", "ash_moth", "carrion_crow", "bone_hound", "crypt_larva", "crypt_imago",
-	"stone_guardian", "fallen_saint",
-]
 const INK := Color("#30251e")
 const RUBRIC := Color("#763b30")
 const HOVER_INK := Color("#a65343")
@@ -23,10 +20,9 @@ const ART_OFFSET := Vector2(0, -40)
 const STAT_RECT := Rect2(128, 954, 640, 136.470588)
 const COST_RECT := Rect2(352, 895, 192, 56)
 const COST_SCALE := 1.18
-const ROMAN: Array[String] = ["", "I", "II", "III", "IV", "V"]
+const ROMAN: Array[String] = ["", "I", "II", "III"]
 
-static var _spreads: Array[Dictionary] = []
-static var papers: Dictionary[bool, ImageTexture] = {}
+static var papers: Dictionary[Vector2i, ImageTexture] = {}
 static var stat_plates: Dictionary[Vector2i, ImageTexture] = {}
 static var cost_plates: Dictionary[int, ImageTexture] = {}
 var page_index := 0
@@ -41,8 +37,10 @@ var family := ""
 var links: Array[Dictionary] = []
 var ornaments: Array[Dictionary] = []
 var hovered_link := -1
+var chapter := 3
 var blocks: Array[Dictionary] = []
 var divisions: Array[float] = []
+var collection: Array[Dictionary] = []
 
 
 func _init() -> void:
@@ -53,17 +51,44 @@ func _init() -> void:
 	italic.font_italic = true
 
 
-static func spreads() -> Array[Dictionary]:
-	if _spreads.is_empty():
-		_spreads.append({"kind": "contents", "id": "", "family": "", "chapter": 0})
-		var families: Array[String] = []
-		for id in IDS:
-			var name := CardTable.family(id)
-			if not families.has(name):
-				families.append(name)
-				_spreads.append({"kind": "chapter", "id": "", "family": name, "chapter": families.size()})
-			_spreads.append({"kind": "entry", "id": id, "family": name, "chapter": families.find(name) + 1})
-	return _spreads
+func set_chapter(value: int) -> void:
+	chapter = clampi(value, 1, 3)
+	queue_redraw()
+
+
+static func spreads(chapter: int = 1, carried: Array[String] = []) -> Array[Dictionary]:
+	var pages: Array[Dictionary] = [{"kind": "contents", "id": "", "family": "", "origin": ""}]
+	var pool: Array = ChapterCards.POOLS[chapter - 1]
+	for faction: String in ChapterCards.FACTIONS[chapter - 1]:
+		pages.append({"kind": "chapter", "id": "", "family": faction, "origin": "local"})
+		for id: String in pool:
+			if CardTable.family(id) == faction:
+				pages.append({"kind": "entry", "id": id, "family": faction, "origin": "local"})
+	var sacrifice: String = ChapterCards.SACRIFICES[chapter - 1]
+	pages.append({"kind": "entry", "id": sacrifice, "family": CardTable.family(sacrifice), "origin": "soul"})
+	var extra: Array[String] = []
+	for id in carried:
+		if id not in pool and id != sacrifice and id not in extra:
+			extra.append(id)
+	var inherited := 0
+	for id in extra:
+		inherited += int(not CardTable.is_sacrifice(id))
+	for id in extra:
+		pages.append({"kind": "entry", "id": id, "family": CardTable.family(id),
+			"origin": "legacy" if CardTable.is_sacrifice(id) else ("carry" if inherited == 1 else "legacy")})
+	if "crypt_larva" in extra and "crypt_imago" not in extra:
+		pages.append({"kind": "entry", "id": "crypt_imago",
+			"family": CardTable.family("crypt_imago"), "origin": "form"})
+	pages.append({"kind": "commanders", "id": "", "family": "", "origin": ""})
+	return pages
+
+
+func set_collection(pages: Array[Dictionary]) -> void:
+	collection = pages
+
+
+static func is_contents(index: int) -> bool:
+	return index == 0
 
 
 static func left_page(index: int) -> int:
@@ -71,10 +96,12 @@ static func left_page(index: int) -> int:
 
 
 func show_page(index: int, right: bool) -> void:
-	page_index = clampi(index, 0, spreads().size() - 1)
+	if collection.is_empty():
+		collection = spreads(chapter)
+	page_index = clampi(index, 0, collection.size() - 1)
 	right_page = right
 	hovered_link = -1
-	var item: Dictionary = spreads()[page_index]
+	var item: Dictionary = collection[page_index]
 	entry_id = item.id
 	family = item.family
 	illustration = null
@@ -120,11 +147,13 @@ func _layout() -> void:
 	divisions.clear()
 	links.clear()
 	ornaments.clear()
-	var item: Dictionary = spreads()[page_index]
+	var item: Dictionary = collection[page_index]
 	if item.kind == "contents":
 		_contents_layout()
 	elif item.kind == "chapter":
-		_chapter_layout(item.chapter)
+		_chapter_layout()
+	elif item.kind == "commanders":
+		_commanders_layout()
 	else:
 		_entry_layout()
 	var number := left_page(page_index) + int(right_page)
@@ -133,9 +162,15 @@ func _layout() -> void:
 
 func _entry_layout() -> void:
 	var id := entry_id
-	var entry: Dictionary = Entries.ENTRIES[id]
+	var entry: Dictionary = Entries.entry(id)
 	if not right_page:
-		_block(family.to_upper(), Vector2(92, 72), TEXT_WIDTH, 32, body, RUBRIC, true)
+		var origin: String = collection[page_index].origin
+		var title: String = {"carry": "Унаследованная карта", "legacy": "Прежний забег",
+			"form": "Превращение Личинки"}.get(origin, family)
+		_block(title.to_upper(), Vector2(92, 72), TEXT_WIDTH, 32, body, RUBRIC, true)
+		links.append({"rect": Rect2(92, 68, TEXT_WIDTH, 43),
+			"target": 0, "kind": "contents"})
+		blocks[-1]["link"] = 0
 		_block(entry.name, Vector2(92, 124), TEXT_WIDTH, 56, heading, INK, true)
 		if id == "crypt_imago":
 			_block("Только превращение Личинки", Vector2(92, 902), TEXT_WIDTH, BODY_SIZE, body, RUBRIC, true)
@@ -159,31 +194,45 @@ func _entry_layout() -> void:
 func _contents_layout() -> void:
 	if not right_page:
 		_block("Оглавление", Vector2(92, 82), TEXT_WIDTH, 62, heading, RUBRIC, true)
+		_block(RunState.CHAPTERS[chapter - 1], Vector2(92, 156), TEXT_WIDTH, 30, body, FADED, true)
 	var y := 210.0
-	for index in range(1, spreads().size()):
-		var item: Dictionary = spreads()[index]
-		if (item.chapter > 3) != right_page:
+	var faction: String = ChapterCards.FACTIONS[chapter - 1][int(right_page)]
+	var extra: Array[int] = []
+	for index in range(1, collection.size()):
+		var item: Dictionary = collection[index]
+		if item.origin != "local":
+			extra.append(index)
+			continue
+		if item.family != faction:
 			continue
 		if item.kind == "chapter":
-			if y > 210.0:
-				y += 28.0
 			var slug: String = Entries.CHAPTERS[item.family].slug
 			var coat := load("res://assets/book/%s_seal.svg" % slug) as Texture2D
-			_link_row("%s. %s" % [ROMAN[item.chapter], item.family], index, y, "chapter", coat)
+			_link_row(item.family, index, y, "chapter", coat)
 			y += 62.0
 		else:
-			_link_row(Entries.ENTRIES[item.id].name, index, y, "entry")
+			_link_row(Entries.entry(item.id).name, index, y, "entry")
 			y += 42.0
+	y += 30.0
+	var count := ceili(float(extra.size() - int(right_page)) / 2.0)
+	var gap := minf(42.0, (1040.0 - y) / maxf(1.0, count))
+	for slot in range(int(right_page), extra.size(), 2):
+		var index := extra[slot]
+		var item: Dictionary = collection[index]
+		var text: String = "Печати встреч" if item.kind == "commanders" else Entries.entry(item.id).name
+		_link_row(text, index, y, "entry", null, mini(29, int(gap - 9.0)))
+		y += gap
 
 
-func _link_row(text: String, target: int, y: float, kind: String, coat: Texture2D = null) -> void:
+func _link_row(text: String, target: int, y: float, kind: String, coat: Texture2D = null,
+		entry_size: int = 29) -> void:
 	var chapter := kind == "chapter"
 	var font: Font = heading if chapter else body
-	var size := 32 if chapter else 29
+	var size := 32 if chapter else entry_size
 	var x := 148.0 if chapter else 132.0
 	var color := RUBRIC if chapter else INK
 	var link := links.size()
-	links.append({"rect": Rect2(76, y - 4, 748, 52 if chapter else 40),
+	links.append({"rect": Rect2(76, y - 4, 748, 52 if chapter else size + 8),
 			"target": target, "kind": kind})
 	if coat != null:
 		ornaments.append({"rect": Rect2(86, y - 3, 46, 46), "texture": coat, "link": link})
@@ -200,17 +249,39 @@ func _link_row(text: String, target: int, y: float, kind: String, coat: Texture2
 	blocks[-1]["link"] = link
 
 
-func _chapter_layout(number: int) -> void:
+func _chapter_layout() -> void:
 	if not right_page:
 		return
 	var chapter: Dictionary = Entries.CHAPTERS[family]
 	ornaments.append({"rect": Rect2(378, 52, 140, 140), "texture": seal, "link": -1})
-	_block("Глава " + ROMAN[number], Vector2(92, 212), TEXT_WIDTH, 30, heading, RUBRIC, true)
+	_block("Глава " + ROMAN[self.chapter], Vector2(92, 212), TEXT_WIDTH, 30, heading, RUBRIC, true)
+	links.append({"rect": Rect2(92, 208, TEXT_WIDTH, 43),
+		"target": 0, "kind": "contents"})
+	blocks[-1]["link"] = 0
 	_block(family, Vector2(92, 266), TEXT_WIDTH, 52, heading, RUBRIC, true)
 	var y := _drop_cap(chapter.lore, 350.0)
 	divisions.append(y + 28)
 	y += 64
 	_block(chapter.tactics, Vector2(112, y), TEXT_WIDTH, BODY_SIZE, italic)
+
+
+func _commanders_layout() -> void:
+	_block("Печати встреч" if not right_page else "Приёмы командиров",
+		Vector2(92, 82), TEXT_WIDTH, 52, heading, RUBRIC, true)
+	links.append({"rect": Rect2(92, 78, TEXT_WIDTH, 68), "target": 0, "kind": "contents"})
+	blocks[-1]["link"] = 0
+	if not right_page:
+		_block(RunState.CHAPTERS[chapter - 1], Vector2(92, 158), TEXT_WIDTH, 32, body, FADED, true)
+	for index in RunState.FOES.size():
+		var tactic: String = RunState.FOES[index]
+		var name: String = ChapterCards.COMMANDERS[chapter - 1][tactic]
+		if right_page:
+			var y := 220.0 + index * 275.0
+			_block(name, Vector2(112, y), TEXT_WIDTH, 38, heading, RUBRIC)
+			_block(ChapterCards.COMMANDER_TACTICS[chapter - 1][tactic],
+				Vector2(112, y + 57.0), TEXT_WIDTH, 34, body)
+		else:
+			_block(name, Vector2(344, 302 + index * 275), 440, 38, heading)
 
 
 func _drop_cap(text: String, y: float) -> float:
@@ -236,8 +307,10 @@ func _drop_cap(text: String, y: float) -> float:
 
 
 func _paper() -> ImageTexture:
-	if not papers.has(right_page):
+	var key := Vector2i(chapter, int(right_page))
+	if not papers.has(key):
 		var image := Image.create(224, 288, false, Image.FORMAT_RGBA8)
+		var paper_color: Color = ChapterStyle.palette(chapter).paper
 		for y in image.get_height():
 			for x in image.get_width():
 				var uv := Vector2(float(x) / 223.0, float(y) / 287.0)
@@ -247,11 +320,11 @@ func _paper() -> ImageTexture:
 				grain += sin(x * 0.073 + y * 0.029) * 0.009
 				var shade := exp(-spine * 16.0) * 0.20 + exp(-edge * 29.0) * 0.065
 				shade += pow(absf(uv.y - 0.47), 3.0) * 0.08
-				var color := Color("#e8d9b7") * (1.0 - shade + grain)
+				var color := paper_color * (1.0 - shade + grain)
 				color.a = 1.0
 				image.set_pixel(x, y, color)
-		papers[right_page] = ImageTexture.create_from_image(image)
-	return papers[right_page]
+		papers[key] = ImageTexture.create_from_image(image)
+	return papers[key]
 
 
 func _divider(y: float) -> void:
@@ -322,7 +395,8 @@ func _stat_engraving() -> ImageTexture:
 
 
 func _draw() -> void:
-	draw_rect(Rect2(Vector2.ZERO, Vector2(PAGE_SIZE)), Color("#e8d9b7"))
+	var theme := ChapterStyle.palette(chapter)
+	draw_rect(Rect2(Vector2.ZERO, Vector2(PAGE_SIZE)), theme.paper)
 	draw_texture_rect(_paper(), Rect2(Vector2.ZERO, Vector2(PAGE_SIZE)), false)
 	for i in 38:
 		var x := 38.0 + fposmod(float(i) * 173.3, 812.0)
@@ -341,6 +415,11 @@ func _draw() -> void:
 			var size := illustration.get_size()
 			size *= minf(840.0 / size.x, 1040.0 / size.y)
 			draw_texture_rect(illustration, Rect2(Vector2((PAGE_SIZE.x - size.x) * .5, 32), size), false)
+	if not right_page and not collection.is_empty() and collection[page_index].kind == "commanders":
+		for index in RunState.FOES.size():
+			RouteInk.stamp(self, Vector2(214, 348 + index * 275), RunState.FOES[index],
+				false, 0.72, theme.rubric, chapter * 107 + index * 31, chapter)
+	ChapterStyle.margins(self, Vector2(PAGE_SIZE), chapter, false)
 	for ornament in ornaments:
 		var color := Color.WHITE
 		if hovered_link >= 0 and ornament.link == hovered_link:
@@ -349,6 +428,12 @@ func _draw() -> void:
 	for block in blocks:
 		var rect: Rect2 = block.rect
 		var color: Color = block.color
+		if color == INK:
+			color = theme.ink
+		elif color == RUBRIC:
+			color = theme.rubric
+		elif color == FADED:
+			color = Color(theme.ink, 0.72)
 		if hovered_link >= 0 and int(block.get("link", -1)) == hovered_link:
 			color = color.lerp(HOVER_INK, .32)
 		draw_multiline_string(block.font, rect.position + Vector2(0, block.font.get_ascent(block.size)),

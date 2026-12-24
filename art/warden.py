@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
 
@@ -191,31 +191,42 @@ def head_space(p):
 
 def mouth_y(x):
     q = max(-1, min(1, (x + .008) / .050))
-    return -.132 + (-.003 * q + .002 * q * q) * gaussian(x, -.008, .065)
+    return -.132 + (-.001 * q - .0015 * q * q) * gaussian(x, -.008, .065)
 
 
 def skin_z(x, y):
-    # Continuous anatomy: collapsed temples, malar blades, crooked nasal bridge,
-    # sunken muzzle and a small displaced chin, rather than a mask or a sphere.
-    z = -.050 + .075 * math.sqrt(max(0, 1 - (x / .155) ** 2))
-    z += .067 * gaussian(x, -.010, .022) * gaussian(y, -.025, .043)
-    z += .025 * gaussian(x, -.013, .026) * gaussian(y, -.044, .017)
-    z += .033 * gaussian(x, -.003, .017) * gaussian(y, .055, .052)
-    z -= .063 * gaussian(abs(x), .062, .029) * gaussian(y, .063, .027)
-    z -= .022 * gaussian(abs(x), .124, .024) * gaussian(y, .070, .048)
-    z += .026 * gaussian(abs(x), .064, .044) * gaussian(y, .103, .016)
-    z += .060 * gaussian(abs(x), .102, .024) * gaussian(y, -.012, .025)
-    z -= .047 * gaussian(abs(x), .081, .029) * gaussian(y, -.077, .037)
+    # Intersecting malar, maxillary and nasal planes replace the rounded bumps.
+    # The cheek ridge runs obliquely into the temple; its underside falls away
+    # into the buccal hollow instead of making a pair of spherical cheekbones.
+    ax = abs(x)
+    z = .021 - .39 * ax
+    ridge_y = -.019 + .66 * (ax - .070)
+    malar = max(0, 1 - abs(y - ridge_y) / (.024 if y > ridge_y else .055))
+    malar *= max(0, min(1, (ax - .039) / .025, (.151 - ax) / .022))
+    z += .049 * malar
+    z -= .037 * max(0, 1 - abs(ax - .082) / .044) * max(0, 1 - abs(y + .087) / .067)
+    z -= .036 * gaussian(ax, .063, .035) * gaussian(y, .064, .030)
+    z -= .016 * max(0, 1 - abs(ax - .129) / .025) * gaussian(y, .078, .060)
+    z += .018 * max(0, 1 - abs(ax - .060) / .053) * max(0, 1 - abs(y - .105) / .024)
+    # A long knife-edged bridge, hooked tip and steep underside; no nose sphere.
+    profile = [(-.100, .0, .020), (-.083, .032, .027), (-.065, .116, .023),
+               (-.043, .109, .020), (.005, .087, .016), (.065, .060, .013),
+               (.113, .014, .016), (.150, .0, .022)]
+    for (ya, za, wa), (yb, zb, wb) in zip(profile, profile[1:]):
+        if ya <= y <= yb:
+            t = (y - ya) / (yb - ya)
+            center = -.008 - .025 * max(0, -y)
+            z += (za + (zb - za) * t) * max(0, 1 - abs(x - center) / (wa + (wb - wa) * t))
+            break
     lip = y - mouth_y(x)
-    z += .011 * gaussian(x, -.008, .039) * gaussian(lip, .010, .009)
-    z -= .006 * gaussian(x, -.008, .044) * gaussian(lip, 0, .003)
-    z += .009 * gaussian(x, -.008, .037) * gaussian(lip, -.010, .009)
-    z += .026 * gaussian(x, -.014, .037) * gaussian(y, -.181, .023)
-    # Broad connected nasolabial furrows, not tubes offset from an analytic skin.
-    fold_x = .047 + max(0, -.035 - y) * .38
-    z -= .0035 * gaussian(abs(x), fold_x, .009) * gaussian(y, -.069, .045)
+    z += .004 * gaussian(x, -.008, .039) * gaussian(lip, .008, .007)
+    z -= .007 * gaussian(x, -.008, .048) * gaussian(lip, 0, .003)
+    z += .005 * gaussian(x, -.008, .037) * gaussian(lip, -.009, .008)
+    z += .022 * max(0, 1 - abs(x + .014) / .048) * max(0, 1 - abs(y + .180) / .037)
+    fold_x = .030 + max(0, -.045 - y) * .30
+    z -= .007 * gaussian(ax, fold_x, .009) * gaussian(y, -.090, .042)
     for side in (-1, 1):
-        z -= .006 * gaussian(x, -.009 + side * .013, .005) * gaussian(y, -.049, .004)
+        z -= .007 * gaussian(x, -.010 + side * .018, .005) * gaussian(y, -.074, .005)
     return z
 
 
@@ -226,21 +237,20 @@ def anatomy(skin):
               .142, .140, .128, .108, .096, .087, .079, .056, .026]
     columns = [-1, -.86, -.74, -.62, -.53, -.44, -.33, -.23, -.13,
                0, .13, .23, .33, .44, .53, .62, .74, .86, 1]
-    # Sample the actual skin finely enough for the nose and lips. The mouth
-    # seam is a 4 mm strip of this surface (~1.6 gameplay pixels), never a decal.
-    samples = sorted(set(ys + [-.040, -.044, -.047, -.049, -.051, -.054,
-                              -.112, -.120, -.126, -.130, -.134, -.138, -.145]),
-                     reverse=True)
-    samples = [a + (b - a) * j / math.ceil((a - b) / .006)
-               for a, b in zip(samples, samples[1:])
-               for j in range(math.ceil((a - b) / .006))] + [samples[-1]]
+    # Put sections on anatomical plane changes, not a dense smooth oval grid.
+    # The mouth seam belongs to this surface, never to an overlaid decal.
+    samples = sorted(set(ys + [.105, -.019, -.043, -.054, -.065, -.074, -.083,
+                              -.112, -.126, -.130, -.134, -.138, -.145]),
+                      reverse=True)
+    samples = [a + (b - a) * j / math.ceil((a - b) / .016)
+                for a, b in zip(samples, samples[1:])
+               for j in range(math.ceil((a - b) / .016))] + [samples[-1]]
     dense_widths = []
     for y in samples:
         i = next(i for i in range(len(ys) - 1) if ys[i] >= y >= ys[i + 1])
         t = (ys[i] - y) / (ys[i] - ys[i + 1])
         dense_widths.append(widths[i] + (widths[i + 1] - widths[i]) * t)
-    columns = [a + (b - a) * j / 4
-               for a, b in zip(columns, columns[1:]) for j in range(4)] + [columns[-1]]
+    columns = sorted(set(columns + [-.18, -.08, -.055, .055, .08, .18]))
     rows = []
     for y, width in zip(samples, dense_widths):
         row = []
@@ -249,7 +259,7 @@ def anatomy(skin):
                 row.append(None)
                 continue
             x = u * width
-            yy = y + .003 * math.sin(u * 8 + y * 30) * abs(u)
+            yy = y + .001 * math.sin(u * 8 + y * 30) * abs(u)
             yy += (mouth_y(x) + .132) * gaussian(y, -.132, .025)
             row.append(skin.vertex((x, yy, skin_z(x, yy))))
         rows.append(row)
@@ -263,16 +273,14 @@ def anatomy(skin):
             ids = (rows[row][i], rows[row][i + 1],
                    rows[row + 1][i + 1], rows[row + 1][i])
             # Broad, anatomically placed discoloration, never checkerboard cells.
-            mat = 1 if ((x < -.090 and -.09 < y < .025) or
-                        (x > .105 and .09 < y < .16)) else 0
+            mat = 1 if abs(x) > .125 and .09 < y < .18 else 0
             q = (x + .008) / .046
             if abs(q) < 1 and abs(y + .132) < .0007 + .002 * (1 - q * q):
                 mat = 2
-            if any(((x - (-.009 + side * .013)) / .0055) ** 2 +
-                   ((y + .049) / .0035) ** 2 < 1 for side in (-1, 1)):
+            if any(((x - (-.010 + side * .018)) / .0055) ** 2 +
+                   ((y + .074) / .004) ** 2 < 1 for side in (-1, 1)):
                 mat = 2
-            skin.face((ids[0], ids[1], ids[2]), mat, True)
-            skin.face((ids[0], ids[2], ids[3]), mat, True)
+            skin.face(ids, mat, True)
     backs = []
     for row, (y, width) in enumerate(zip(samples, dense_widths)):
         loop = [rows[row][-1]]
@@ -299,7 +307,7 @@ def anatomy(skin):
 
 
 def eyes(orbital, eyeballs, boundaries):
-    for side, cy, radius in ((-1, .059, .0140), (1, .065, .0130)):
+    for side, cy, radius in ((-1, .059, .0105), (1, .065, .0100)):
         cx = side * .062
         boundary = sorted(boundaries[side], key=lambda p: math.atan2(p[1] - cy, p[0] - cx))
         n = len(boundary)
@@ -308,8 +316,8 @@ def eyes(orbital, eyeballs, boundaries):
             ring = []
             for outer in boundary:
                 a = math.atan2(outer[1] - cy, outer[0] - cx)
-                inner_x = cx + .0235 * math.cos(a)
-                inner_y = cy + .0071 * math.sin(a) * abs(math.sin(a)) ** .33
+                inner_x = cx + .024 * math.cos(a)
+                inner_y = cy + .0090 * math.sin(a) * abs(math.sin(a)) ** .5
                 inner_y += side * .05 * (inner_x - cx)
                 inner = (inner_x, inner_y, -.0215)
                 p = lerp(outer, inner, t)
@@ -320,12 +328,12 @@ def eyes(orbital, eyeballs, boundaries):
                 orbital.face((a[i], a[(i + 1) % n],
                               b[(i + 1) % n], b[i]), 0, True)
         # A black recess behind the lids; no flat luminous eye decals.
-        n = 32
+        n = 16
         dark = []
         for i in range(n):
             a = TAU * i / n
             dark.append(eyeballs.vertex((cx + .026 * math.cos(a),
-                                         cy + .013 * math.sin(a), -.060)))
+                                          cy + .014 * math.sin(a), -.060)))
         pole = eyeballs.vertex((cx, cy, -.068))
         for i in range(n):
             eyeballs.face((dark[i], dark[(i + 1) % n], pole), 0)
@@ -335,7 +343,7 @@ def eyes(orbital, eyeballs, boundaries):
             for i in range(n):
                 a = TAU * i / n
                 ring.append(eyeballs.vertex((cx + radius * r * math.cos(a),
-                                             cy + radius * .76 * r * math.sin(a),
+                                             cy + radius * .88 * r * math.sin(a),
                                              -.034 + .0045 * (1 - r * r))))
             iris.append(ring)
         for row, (a, b) in enumerate(zip(iris, iris[1:])):
@@ -348,28 +356,28 @@ def eyes(orbital, eyeballs, boundaries):
         pupil = []
         for i in range(n):
             a = TAU * i / n
-            pupil.append(eyeballs.vertex((cx + .0032 * math.cos(a),
-                                          cy + .0045 * math.sin(a), -.0288)))
+            pupil.append(eyeballs.vertex((cx + .0016 * math.cos(a),
+                                          cy + .0037 * math.sin(a), -.0288)))
         eyeballs.face(pupil, 0)
 
 
 def shroud(hood, frays):
-    border = [(-.235, -.207, .018), (-.263, -.052, .037),
-              (-.244, .132, .073), (-.166, .239, .105),
-              (-.067, .281, .106), (.062, .244, .098),
-              (.188, .176, .074), (.239, .058, .042),
-              (.203, -.112, .020), (.129, -.268, -.015),
-              (-.032, -.293, -.019)]
+    border = [(-.229, -.244, .024), (-.265, -.060, .052),
+              (-.249, .140, .091), (-.170, .260, .112),
+              (-.066, .299, .116), (.072, .264, .107),
+              (.206, .174, .083), (.239, .047, .058),
+              (.213, -.134, .030), (.157, -.283, -.008),
+              (-.030, -.305, -.020)]
     edge = []
     for a, b in zip(border, border[1:] + border[:1]):
-        edge.extend(lerp(a, b, j / 4) for j in range(4))
+        edge.extend(lerp(a, b, j / 2) for j in range(2))
     loops = []
     for row, (scale, depth, rise) in enumerate(
-            ((1, 0, 0), (1.09, -.035, .006), (1.16, -.150, .025),
-             (.94, -.297, .030), (.35, -.385, .020))):
+            ((1, 0, 0), (1.11, -.045, .008), (1.18, -.164, .034),
+             (.94, -.310, .037), (.35, -.398, .020))):
         loop = []
         for i, (x, y, z) in enumerate(edge):
-            fold = math.sin(i * 1.67 + row * .72) * .007 * (1 if row < 2 else 1.8)
+            fold = (.009 if i % 2 else -.005) * (1 if row < 2 else 1.8)
             loop.append(hood.vertex((x * scale + fold, y * scale + rise,
                                      z * (1 - row / 5) + depth)))
         loops.append(loop)
@@ -377,21 +385,21 @@ def shroud(hood, frays):
     for row, (a, b) in enumerate(zip(loops, loops[1:])):
         for i in range(n):
             hood.face((a[i], a[(i + 1) % n], b[(i + 1) % n], b[i]),
-                      1 if i % 9 == 0 else 0, True)
+                      1 if i % 9 == 0 else 0, False)
     hood.face(loops[-1], 0)
     inner = []
     for x, y, z in edge:
         inner.append(hood.vertex((x * .91, y * .92, z - .041)))
     for i in range(n):
         hood.face((loops[0][i], loops[0][(i + 1) % n],
-                   inner[(i + 1) % n], inner[i]), 2, True)
+                   inner[(i + 1) % n], inner[i]), 2, False)
     # Overhanging funeral veil. The hem is torn and oblique, never a neat oval rim.
     xs = [-.225, -.193, -.160, -.127, -.096, -.066, -.035, -.005,
           .028, .060, .092, .125, .158, .190, .218]
     top = [.180, .207, .236, .246, .257, .260, .257, .251,
            .245, .233, .222, .211, .191, .177, .158]
-    hem = [.030, .067, .078, .119, .100, .131, .111, .148,
-           .121, .136, .092, .102, .060, .032, .045]
+    hem = [.070, .091, .105, .135, .121, .146, .129, .151,
+           .130, .145, .115, .121, .099, .071, .063]
     rows = []
     for j in range(4):
         t = j / 3
@@ -399,31 +407,27 @@ def shroud(hood, frays):
         for i, x in enumerate(xs):
             y = top[i] * (1 - t) + hem[i] * t
             z = .135 * (1 - t) + (.098 + .014 * math.sin(i * 2.3)) * t
-            z += .012 * math.sin(i * 1.8 + .5) * math.sin(math.pi * t)
+            z += (.012 if i % 3 == 0 else -.006) * math.sin(math.pi * t)
             row.append(hood.vertex((x + .006 * math.sin(i * 2 + t), y, z)))
         rows.append(row)
     for a, b in zip(rows, rows[1:]):
         for i in range(len(xs) - 1):
-            hood.face((a[i], a[i + 1], b[i + 1], b[i]), 1 if i in (1, 4) else 0, True)
-    # Unequal side veils: the right passes over the jaw, the left hangs in strips.
+            hood.face((a[i], a[i + 1], b[i + 1], b[i]), 1 if i in (1, 4) else 0)
+    # Unequal side veils clear the jaw; the left still hangs in torn strips.
     veil = [
-        [(.142, .154, .065), (.224, .104, .053), (.216, -.096, .058),
-         (.151, -.328, .023), (.131, -.233, .039), (.060, -.161, .048),
-         (.105, -.091, .042)],
+        [(.172, .154, .075), (.224, .104, .063), (.224, -.096, .068),
+         (.170, -.335, .033), (.158, -.246, .049), (.154, -.161, .058),
+         (.163, -.091, .052)],
         [(-.237, .065, .057), (-.180, .050, .049), (-.163, -.138, .033),
          (-.146, -.283, .027), (-.179, -.244, .031), (-.207, -.315, .019),
          (-.226, -.176, .030)],
     ]
-    for side, points in enumerate(veil):
-        if side == 0:
-            # Round only the jaw-side cloth boundary that casts a polygonal
-            # shadow; keep its asymmetry, depth and torn lower silhouette.
-            points = drape_path(points[-1:] + points + points[:2], 3)[3:-6]
+    for points in veil:
         # Fan triangulation uses a cloth fold centre, not a planar paper polygon.
         center = tuple(sum(p[k] for p in points) / len(points) for k in range(3))
         center = (center[0], center[1], center[2] + .013)
         hood.patch([center] + points,
-                   [(0, i + 1, (i + 1) % len(points) + 1) for i in range(len(points))], 1, True)
+                   [(0, i + 1, (i + 1) % len(points) + 1) for i in range(len(points))], 1)
     for i, x in enumerate(xs[:-1]):
         if i not in (2, 4):
             z = .098 + .014 * math.sin(i * 2.3)
@@ -446,12 +450,12 @@ def garment(body, cords):
         (1.30, .54, .30, -1.35), (1.43, .58, .28, -1.38),
         (1.54, .39, .25, -1.42), (1.61, .18, .15, -1.44),
     ]
-    loops, n = [], 64
+    loops, n = [], 48
     for row, (height, w, depth, center) in enumerate(settings):
         loop = []
         for i in range(n):
             a = TAU * i / n
-            fold = .022 * math.sin(11 * a + row * .36) + .011 * math.sin(19 * a - row * .51)
+            fold = .031 * math.cos(8 * a) + .012 * math.cos(16 * a)
             y = height + (.117 * math.cos(a) if row > 3 else .018 * math.cos(3 * a))
             if row == 0:
                 y += .028 * math.sin(7 * a)
@@ -464,7 +468,7 @@ def garment(body, cords):
         for i in range(n):
             ids = (a[i], a[(i + 1) % n], b[(i + 1) % n], b[i])
             mat = 1 if i % 7 in (2, 3) else 0
-            body.face(ids, mat, True)
+            body.face(ids, mat)
     body.face(loops[-1], 0)
     # A broken, asymmetrical burial mantle makes the shoulder silhouette distinct.
     xs = [-.640, -.535, -.435, -.300, -.180, -.025, .160, .310, .460, .585, .655]
@@ -489,10 +493,6 @@ def garment(body, cords):
                 fall += (.052 if int(i) % 3 == 1 else -.012)
             y = height - fall
             z = depth + .047 * t + .017 * math.sin(i * 2.1 + t * 1.7)
-            # The old collar crossed the left lower face, independently of
-            # candle shadows. Turn only this small attachment fold behind skin.
-            if -.30 < x < .04:
-                z -= .065 * gaussian(x, -.110, .090) * gaussian(y, 1.390, .140)
             row.append(body.vertex((x + .019 * t * math.sin(i * 3), y, z)))
         rows.append(row)
     for j, (a, b) in enumerate(zip(rows, rows[1:])):
@@ -501,7 +501,7 @@ def garment(body, cords):
             if j == 3 and section in (0, 8):
                 body.face((a[i], a[i + 1], b[i + 1]), 2)
             else:
-                body.face((a[i], a[i + 1], b[i + 1], b[i]), 2 if section % 3 else 3, True)
+                body.face((a[i], a[i + 1], b[i + 1], b[i]), 2 if section % 3 else 3)
     # Long overlapping winding sheets, with diagonal seams and shredded hems.
     for strip, center in enumerate((-.255, -.015, .225)):
         rows = []
@@ -516,37 +516,36 @@ def garment(body, cords):
                 yy = y - .054 * u
                 if row == 7:
                     yy += .035 * math.sin(i * 2.7 + strip)
-                z = -1.025 + .011 * math.sin(u * 16 + t * 2) + .020 * t
+                z = -1.025 + (.026 if i % 4 == 2 else -.010) + .020 * t
                 z += strip * .003
                 line.append(body.vertex((cx + (u - .5) * width, yy, z)))
             rows.append(line)
         for a, b in zip(rows, rows[1:]):
             for i in range(10):
-                body.face((a[i], a[i + 1], b[i + 1], b[i]), 2 if i % 4 else 3, True)
+                body.face((a[i], a[i + 1], b[i + 1], b[i]), 2 if i % 4 else 3)
         for i in (1, 3, 5, 8):
             x, y, z = body.v[rows[-1][i]]
             body.patch([(x - .008, y + .004, z), (x + .008, y + .005, z),
                         (x + .006, y - .061 - i * .002, z + .004)], [(0, 1, 2)], 3)
-    # Old binding ropes run diagonally around the chest, not ornamental gold piping.
-    for offset in (0, .018):
-        path = [(-.310, 1.315 + offset, -.974), (-.188, 1.226 + offset, -.963),
-                (-.025, 1.133 + offset, -.958), (.157, 1.037 + offset, -.956),
-                (.312, .978 + offset, -.997)]
-        cords.tube(path, .0031, 0, 6)
-    knot = [(.124, 1.075, -.948), (.142, 1.085, -.944), (.155, 1.067, -.944),
-            (.136, 1.049, -.944), (.124, 1.075, -.948)]
-    cords.tube(knot, .0037, 0, 6)
-    for i in range(3):
-        cords.tube([(.141 + i * .004, 1.059, -.946),
-                    (.133 + i * .010, .947 - i * .012, -.938),
-                    (.147 + i * .011, .887 - i * .016, -.950)],
-                   [.0018, .0012, .00025], 0, 5)
-    # A dull, broken burial tally: hand-punched bronze, not a clean pendant glyph.
+    # One small tally remains attached to the sheet. Runtime suspension is a
+    # connected brass chain, not extra rings placed over the old diagonal ropes.
     cords.patch([(.141, .975, -.933), (.162, .977, -.933),
                  (.161, .941, -.933), (.147, .935, -.933)], [(0, 1, 2, 3)], 1)
     for i in range(3):
         cords.tube([(.146, .965 - i * .007, -.930),
                     (.155, .967 - i * .007, -.930)], .0007, 2, 4)
+    # Cut a deep neck recess through both the shell and mantle. Moving only a
+    # front collar patch leaves the closed torso intersecting the rear jaw.
+    for i, (x, y, z) in enumerate(body.v):
+        rise = min(1, max(0, (y - 1.235) / .045))
+        neck = min(1, max(0, (.380 - abs(x + .045)) / .120))
+        z += (min(z, -1.305) - z) * rise * neck
+        # Clear the right palm's native fetch corridor (authored t=.49).
+        # Only the lower front cloth changes; shoulder seams and hands stay put.
+        palm_x = max(0, 1 - ((x - .350) / .160) ** 2) ** 2
+        palm_y = max(0, 1 - ((y - 1.000) / .220) ** 2) ** 2
+        front = min(1, max(0, (z + 1.310) / .120))
+        body.v[i] = (x, y, z - .130 * palm_x * palm_y * front)
 
 
 def sleeves(cloth, repairs):
@@ -698,14 +697,14 @@ def build():
     lining = material("Warden02 | deep shroud lining", "090908", 1)
     hemp = material("Warden02 | old burial cords", "59462F")
     bronze = material("Warden02 | dull burial tally", "685331", .72, .55)
-    skin = material("Warden02 | dry umber skin", "514A3C", .83)
-    mottle = material("Warden02 | withered temple discoloration", "494335", .89)
+    skin = material("Warden02 | dry umber skin", "625F50", .91)
+    mottle = material("Warden02 | withered temple discoloration", "514E40", .94)
     tendon = material("Warden02 | raised withered skin", "726049", .88)
     crease = material("Warden02 | collapsed skin creases", "211C15", .98)
     black = material("Warden02 | opaque pupils and recesses", "030302", .45)
     nail = material("Warden02 | dark keratin nails", "181612", .53)
-    iris_edge = material("Warden02 | amber iris dark fibres", "62431F", .31, emission=.45)
-    iris = material("Warden02 | living dim amber iris", "B17C34", .30, emission=1.15)
+    iris_edge = material("Warden02 | amber iris dark fibres", "62431F", .45, emission=.36)
+    iris = material("Warden02 | living dim amber iris", "B17C34", .39, emission=1.10)
     root = empty("Warden", (0, 0, 0))
     root["design"] = "Original Obscura 0.2 — The Shroud Binder"
     root["coordinates"] = "metres, +Y up, face towards +Z"
@@ -850,6 +849,30 @@ def verify_glb(path):
     assert not data.get("skins") and not data.get("images") and not data.get("textures")
     assert not data.get("cameras") and not data.get("extensions", {}).get("KHR_lights_punctual")
     assert not any(p.get("targets") for m in data["meshes"] for p in m["primitives"])
+    primitives = [p for mesh in data["meshes"] for p in mesh["primitives"]]
+    triangles = sum(data["accessors"][p["indices"]]["count"] // 3 for p in primitives)
+    vertices = sum(data["accessors"][p["attributes"]["POSITION"]]["count"] for p in primitives)
+    assert triangles <= 21245 and vertices <= 14582
+    assert len(primitives) <= 25 and len(data["materials"]) <= 15
+    for primitive in primitives:
+        positions = [Vector(p) for p in read(primitive["attributes"]["POSITION"])]
+        normals = read(primitive["attributes"]["NORMAL"])
+        assert all(all(math.isfinite(a) for a in n) and
+                   abs(sum(a * a for a in n) - 1) < .001 for n in normals)
+        accessor = data["accessors"][primitive["indices"]]
+        view = data["bufferViews"][accessor["bufferView"]]
+        code = {5123: "H", 5125: "I"}[accessor["componentType"]]
+        offset = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
+        indices = struct.unpack_from("<" + code * accessor["count"], binary, offset)
+        assert max(indices) < len(positions) and len(indices) % 3 == 0
+        for i in range(0, len(indices), 3):
+            a, b, c = [positions[j] for j in indices[i:i + 3]]
+            assert (b - a).cross(c - a).length_squared > 1e-20
+    print("WARDEN02_GEOMETRY_PASS finite unit normals; indexed nondegenerate triangles")
+    print("WARDEN02_GPU_BUDGET_PASS " + json.dumps({
+        "vertices": vertices, "triangles": triangles, "surfaces": len(primitives),
+        "materials": len(data["materials"]), "textures": 0, "lights": 0,
+    }))
     print("WARDEN02_IDLE_PASS " + json.dumps({
         "clip": "Idle", "seconds": duration, "channels": len(clip["channels"]),
         "animated_nodes": sorted(owners), "endpoint_error": error,
@@ -913,6 +936,68 @@ def check_head_turn(character):
     print("WARDEN02_HEAD_TURN_PASS all four head meshes follow; torso and arms fixed")
 
 
+def check_face_clearance():
+    """Check skin against real cloth triangles through Idle and game head poses."""
+    face = bpy.data.objects["Warden02_WitheredFace"]
+    hood = bpy.data.objects["Warden02_TornShroud"]
+    robe = bpy.data.objects["Warden02_HunchedBurialCloth"]
+    head = bpy.data.objects["WardenHead"]
+    body = bpy.data.objects["WardenBody"]
+    scene = bpy.context.scene
+    checks = 0
+
+    def tree(ob, transform):
+        return BVHTree.FromPolygons([transform @ v.co for v in ob.data.vertices],
+                                   [tuple(p.vertices) for p in ob.data.polygons])
+
+    # YXZ is the game's Euler order; conjugate its axes into Blender space.
+    def pose(turn, position):
+        x, y, z = turn
+        return (Matrix.Translation(xyz(position)) @ Matrix.Rotation(y, 4, "Z") @
+                Matrix.Rotation(x, 4, "X") @ Matrix.Rotation(-z, 4, "Y"))
+
+    poses = [
+        ("rest", (0, 0, 0), (0, 0, 0)),
+        ("card_left", (.105, -.115, .0115), (0, -.001, .003)),
+        ("card_right", (.105, .115, -.0115), (0, -.001, .003)),
+        ("lean", (.028, 0, 0), (0, -.016, .055)),
+        ("listen", (-.045, -.14, -.09), (0, .008, .014)),
+        ("weigh", (.10, -.18, .015), (0, 0, 0)),
+        ("sleeve", (.10, .12, .015), (0, 0, 0)),
+        ("avert", (-.025, .27, -.04), (0, 0, 0)),
+        ("departure", (-.035, -.32, -.025), (0, .006, .008)),
+    ]
+    for frame in range(FIRST, LAST + 1, 24):
+        scene.frame_set(frame)
+        bpy.context.view_layer.update()
+        for label, turn, position in poses:
+            offset = head.matrix_world @ pose(turn, position) @ head.matrix_world.inverted()
+            skin_tree = tree(face, offset @ face.matrix_world)
+            body_turn, body_position = (0, 0, 0), (0, 0, 0)
+            if label.startswith("card_"):
+                body_turn = (.105 * .05, turn[1] * .05, 0)
+                body_position = (0, 0, .0015)
+            elif label == "lean":
+                body_turn, body_position = (.090, 0, 0), (0, -.0027, .030)
+            body_offset = body.matrix_world @ pose(body_turn, body_position) @ body.matrix_world.inverted()
+            for cloth in (hood, robe):
+                cloth_pose = (offset if cloth == hood else body_offset) @ cloth.matrix_world
+                overlaps = skin_tree.overlap(tree(cloth, cloth_pose))
+                if overlaps:
+                    hits = [game((offset @ face.matrix_world) @
+                                 face.data.vertices[i].co)
+                            for fi, _ in overlaps for i in face.data.polygons[fi].vertices]
+                    print("WARDEN02_CLEARANCE_HITS", cloth.name,
+                          [[min(p[k] for p in hits), max(p[k] for p in hits)] for k in range(3)])
+                assert not overlaps, (frame, label, cloth.name, len(overlaps))
+            checks += 1
+    scene.frame_set(FIRST)
+    bpy.context.view_layer.update()
+    print("WARDEN02_FACE_CLEARANCE_PASS " + json.dumps({
+        "idle_and_head_poses": checks, "skin_cloth_intersections": 0,
+    }))
+
+
 def preview(output, folder, portrait=False):
     folder.mkdir(parents=True, exist_ok=True)
     bpy.ops.object.select_all(action="SELECT")
@@ -921,6 +1006,7 @@ def preview(output, folder, portrait=False):
     validate()
     character = set(bpy.context.scene.objects)
     check_head_turn(character)
+    check_face_clearance()
     bpy.ops.import_scene.gltf(filepath=str(ROOT / "assets" / "chapel.glb"))
     chapel = set(bpy.context.scene.objects) - character
     bpy.context.view_layer.update()
@@ -970,6 +1056,14 @@ def preview(output, folder, portrait=False):
     scene.render.filepath = str(folder / "warden-gameplay.png")
     bpy.ops.render.render(write_still=True)
     if portrait:
+        # Inspection fill is preview-only: expose the authored planes rather
+        # than judging anatomy from the unlit half of the gameplay silhouette.
+        data = bpy.data.lights.new("Preview sculpt inspection", "AREA")
+        data.energy, data.color, data.size = 9, (.72, .80, 1), .55
+        inspection = bpy.data.objects.new("Preview sculpt inspection", data)
+        bpy.context.collection.objects.link(inspection)
+        inspection.location = xyz((-.45, 1.94, -.30))
+        aim(inspection, (-.06, 1.56, -1.02))
         camera.location = xyz((-.015, 1.625, .32))
         aim(camera, (-.080, 1.56, -1.00))
         cam_data.lens = 62
@@ -992,6 +1086,7 @@ def main():
     validate()
     animate_idle()
     check_head_turn(set(bpy.context.scene.objects))
+    check_face_clearance()
     scene = bpy.context.scene
     scene.unit_settings.system = "METRIC"
     scene.unit_settings.scale_length = 1

@@ -2,16 +2,13 @@ extends SceneTree
 ## Reproducible original parchment card SVGs.
 
 const CardGlyphs := preload("res://scripts/card_glyphs.gd")
+const CardTable := preload("res://scripts/card_table.gd")
+const ChapterCards := preload("res://scripts/chapter_cards.gd")
 
-const CARD_NAMES := [
-	"bell", "moth", "eye", "vessel", "keys", "gate", "lost_soul", "possessed", "bell_ringer",
-	"acolyte", "grave_worm", "mourner", "blind_monk", "executioner", "stone_guardian",
-	"confessor", "faceless", "dead_choir", "fallen_saint",
-	"ash_moth", "carrion_crow", "bone_hound", "thorn_martyr", "crypt_larva", "crypt_imago",
-]
+const CARD_NAMES := ChapterCards.CARD_NAMES
 const NUMERALS := ["I", "II", "III", "IV", "V", "VI"]
 # Cost, attack, health. New plates never consume the original six cards' RNG.
-const CARD_STATS := preload("res://scripts/card_table.gd").STATS
+const CARD_STATS := CardTable.STATS
 # Original engraved capitals: 48-unit cap height, cut serifs and open counters.
 const LETTERS: Dictionary[String, String] = {
 	"А": "M0 48v-3h4L17 0h4l13 45h3v3H22v-3h5l-4-14H11L7 45h5v3ZM12 27h10l-5-17Z",
@@ -33,12 +30,14 @@ const LETTERS: Dictionary[String, String] = {
 	"Ы": "M0 0h16v3h-5v17h6c23 0 23 28 0 28H0v-3h5V3H0ZM11 24v20h6c14 0 14-20 0-20ZM30 0h16v3h-5v42h5v3H30v-3h5V3h-5Z",
 	"Ь": "M1 0h17v3h-6v17h8c23 0 23 28 0 28H1v-3h5V3H1ZM12 24v20h7c14 0 14-20 0-20Z",
 	"Я": "M34 0v3h-5v42h5v3H18v-3h5V28h-5L7 48H-2v-3h4l11-19C-5 20-1 0 16 0ZM23 4h-6c-13 0-13 20 0 20h6Z",
+	"Ю": "M0 0h16v3h-5v18h9C21-7 58-7 58 24S21 55 20 26h-9v19h5v3H0v-3h5V3H0ZM39 3C22 3 22 45 39 45S56 3 39 3Z",
 	"Г": "M1 0h32v13h-3l-2-9H12v41h6v3H1v-3h5V3H1Z",
 	"К": "M0 0h16v3h-5v19h5L30 3h-5V0h13v3h-3L20 23l15 22h4v3H24v-3h4L15 26h-4v19h5v3H0v-3h5V3H0Z",
 	"П": "M0 0h38v3h-5v42h5v3H22v-3h5V4H11v41h5v3H0v-3h5V3H0Z",
 	"С": "M32 2v13h-3C27 3 16-2 10 12c-5 13-1 33 9 33 7 0 11-6 13-13h4C33 50 12 56 3 39-8 17 4-9 25 1l4 2V0Z",
 	"Т": "M0 0h38v13h-3l-3-9h-10v41h6v3H10v-3h6V4H6l-3 9H0Z",
 	"Х": "M0 0h16v3h-5l10 16L31 3h-5V0h13v3h-4L23 22l14 23h3v3H24v-3h5L18 27 7 45h5v3H-1v-3h4l13-21L3 3H0Z",
+	"Ф": "M15 0h20v3h-6v4c29 0 29 34 0 34v4h6v3H15v-3h6v-4C-8 41-8 7 21 7V3h-6ZM21 11C1 11 1 37 21 37ZM29 11v26c20 0 20-26 0-26Z",
 	"Ц": "M0 0h16v3h-5v41h16V3h-5V0h16v3h-5v41h7v13h-4l-3-9H0v-3h5V3H0Z",
 	"Ч": "M0 0h16v3h-5v15q0 11 16 8V3h-5V0h16v3h-5v42h5v3H22v-3h5V30C9 35 5 26 5 18V3H0Z",
 	"Щ": "M0 0h15v3h-4v41h12V3h-4V0h14v3h-4v41h12V3h-4V0h15v3h-5v41h9v13h-4l-3-9H0v-3h5V3H0Z",
@@ -63,7 +62,7 @@ func _init() -> void:
 		if not _make_creature(i):
 			quit(1)
 			return
-	print("Generated six original plates and nineteen creature forms")
+	print("Generated six original plates and %d creature forms" % (CARD_NAMES.size() - NUMERALS.size()))
 	quit()
 
 
@@ -144,6 +143,13 @@ func _ritual_frame() -> String:
 
 
 func _creature_title(index: int) -> String:
+	var id: String = CARD_NAMES[index]
+	if ChapterCards.ENTRIES.has(id):
+		var title: String = String(ChapterCards.ENTRIES[id].name).to_upper().replace("Ё", "Е")
+		var words := title.split(" ", false, 1)
+		if words.size() == 1:
+			return _lettering(title, Vector2(320, 91), _title_scale(title, 1.15))
+		return _title_pair(words[0], words[1], _title_scale(words[0], 1.0), _title_scale(words[1], 0.68))
 	match CARD_NAMES[index]:
 		"lost_soul":
 			return _lettering("ЗАБЛУДШАЯ", Vector2(320, 71), 1.08) + _lettering("ДУША", Vector2(320, 143), 0.9)
@@ -186,6 +192,13 @@ func _creature_title(index: int) -> String:
 	return ""
 
 
+func _title_scale(word: String, preferred: float) -> float:
+	var width := -8.0
+	for letter in word:
+		width += _letter_advance(letter)
+	return minf(preferred, 440.0 / maxf(1.0, width))
+
+
 func _title_pair(upper: String, lower: String, upper_size: float, lower_size: float) -> String:
 	return _lettering(upper, Vector2(320, 67), upper_size) + _lettering(lower, Vector2(320, 125), lower_size)
 
@@ -199,13 +212,20 @@ func _lettering(word: String, center_top: Vector2, size: float) -> String:
 		center_top.x - width * size * 0.5, center_top.y, size]
 	var x := 0.0
 	for letter in word:
-		svg += '<path transform="translate(%.1f 0)" d="%s"/>' % [x, LETTERS[letter]]
+		if letter != " ":
+			svg += '<path transform="translate(%.1f 0)" d="%s"/>' % [x, LETTERS[letter]]
 		x += _letter_advance(letter)
 	return svg + '</g>'
 
 
 func _letter_advance(letter: String) -> float:
 	match letter:
+		" ":
+			return 25.0
+		"Ю":
+			return 65.0
+		"Ф":
+			return 58.0
 		"-":
 			return 32.0
 		"Щ":
@@ -228,7 +248,10 @@ func _bell_seal() -> String:
 
 
 func _creature_seal(name_id: String) -> String:
+	name_id = CardTable.mechanic(name_id)
 	var mark := ""
+	if CardGlyphs.EXTRA_SEALS.has(name_id):
+		mark = CardGlyphs.EXTRA_SEALS[name_id]
 	match name_id:
 		"bell_ringer":
 			return _bell_seal()
