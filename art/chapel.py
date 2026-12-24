@@ -734,10 +734,10 @@ def build_table():
         support_faces.extend(tuple(start+i for i in f) for f in part.faces)
     surface = BVHTree.FromPolygons(support_vertices,support_faces)
     for sx in (-1, 1):
-        # Millimetre-scale slack keeps the low edges clear of the geometric ink
-        # strokes without lifting the metal away from its supporting wood.
-        offset = Vector((-.012 if sx<0 else 0,0,.007))
-        anchor_shift = .306  # Axis z=.583; plate front z=.605, 7 mm before the seam.
+        # Translate the complete restraint, including its plate, eyes and cuff.
+        # Leave the rectangular scroll/end caps clear and pass in front of the book.
+        offset = Vector((sx*.120+(-.012 if sx<0 else 0),0,.032))
+        anchor_shift = .306  # Axis z=.608; plate front z=.630, ahead of the closed book.
         x = sx*.66+offset.x
         # A compact channel and smaller collars clear the thick eye and old rivets.
         outline = [(-.092,.201),(.092,.201),(.092,.292),(.044,.292),
@@ -1007,6 +1007,24 @@ def verify_glb(path):
     assert not {"Table_BlankCardDeck","Table_DeckCover"}.intersection(names)
     assert "Table_RitualBrass" not in names, "The retired chalice is still exported"
     assert all(SOCKET_SIZE[i] > CARD_SIZE[i] for i in (0,1))
+    restraints = ("Table_IronAnchors","Table_ShacklePins",
+                  "Table_ForegroundChains","Table_OpenShackles")
+    # A conservative swept box also covers the full-width closed rolls, end rings
+    # and the sheet's 0.12 rad withdrawal turn, not just its narrowed old corners.
+    keepouts = {
+        "rectangular_scroll_sweep": ((-.670,.760,-1.60),(.670,2.0,.670)),
+        "closed_book": ((.640,.777,.230),(.900,.840,.525)),
+        "battle_cards_and_decks": ((-.550,.775,-.520),(1.02,1.20,.230)),
+    }
+    for name in restraints:
+        part = BATCHES[name]
+        for face in part.faces:
+            points = [part.vertices[i] for i in face]
+            low = [min(p[axis] for p in points) for axis in range(3)]
+            high = [max(p[axis] for p in points) for axis in range(3)]
+            for label,(minimum,maximum) in keepouts.items():
+                assert not all(low[i] < maximum[i] and high[i] > minimum[i]
+                               for i in range(3)), f"{name} enters {label}"
     print("CHAPEL_VERIFIED",json.dumps({
         "bytes":len(data),"nodes":len(gltf["nodes"]),"meshes":len(gltf["meshes"]),
         "triangles":tris,"materials":len(gltf["materials"]),
@@ -1015,7 +1033,7 @@ def verify_glb(path):
         "socket_size":SOCKET_SIZE,"socket_floor_y":.774,
         "pair_engraving_top_y":.78025,"deck_centres":DECK_CENTRES,
         "card_size":CARD_SIZE,"instrument_seats":PROP_FOOTPRINTS,
-        "instrument_seat_y":.780,
+        "instrument_seat_y":.780,"restraint_keepouts":keepouts,
         "relief_top_y":{name:max(p[1] for p in BATCHES[name].vertices)
                         for name in ("Table_HandInkedFibres","Table_SplitGrain",
                                      "Table_EngravedSigns","Table_LaneBrass")}},ensure_ascii=False))

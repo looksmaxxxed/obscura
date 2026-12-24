@@ -1,5 +1,7 @@
 extends Node3D
 
+signal cue(action: String, point: Vector3)
+
 const CardTable := preload("res://scripts/card_table.gd")
 const PARCHMENT := preload("res://shaders/parchment.gdshader")
 const CardMotion := preload("res://scripts/card_motion.gd")
@@ -9,9 +11,22 @@ const SIZE := Vector2(CardMotion.HALF_WIDTH * 2.0, CardMotion.HALF_LENGTH * 2.0)
 const GOLD := Color("#d6b568")
 const BLOOD := Color("#b44942")
 const LEGAL := Color("#87a99a")
+const CHAPTER_EDGES: Array[Color] = [Color("#a58a58"), Color("#858375"), Color("#55412b")]
 const LAYER_HEIGHT := 0.003
 const HAND_STEP := 0.0032
 const CARD_THICKNESS := CardMotion.THICKNESS
+const CARRY_DURATION := 0.30
+const CARRY_STAGGER := 0.19875
+const DEAL_DURATION := 0.37
+const DEAL_STAGGER := 0.2446875
+const DRAW_DURATION := 0.53
+const PLAY_DURATION := 0.505
+const REPLACE_PLAY_DURATION := 0.4225
+const DECK_DURATION := 0.4475
+const DECK_RETRACT_DURATION := 0.515
+const DECK_STAGGER := 0.115
+const DECK_COLLECT_DELAY := 0.04625
+const DEAL_START := 0.6125
 const RIM_RESPONSE := 16.0
 
 # A rotated card spans at most .23591 along the common fan X axis.
@@ -42,16 +57,34 @@ class Flight:
 	var start: Transform3D
 	var time := 0.0
 	var height := 0.20
-	var duration := 0.48
+	var duration := PLAY_DURATION
 	var clearance := 0.0
 
+class InspectionTransit:
+	var card: MeshInstance3D
+	var kind := Target.NONE
+	var index := -1
+	var progress := Vector2.ZERO
+	var view: Transform3D
+	var ceiling := -INF
+	var returning := false
+
 var table: CardTable
+var chapter: int = 1
+var _placement_homes: Dictionary[Node3D, Transform3D] = {}
+var _placement_cards: Array[Node3D] = []
+var _placement_stacks: Array[Transform3D] = []
+var _placement_piles: Array[int] = []
+var _placement_lifts: Array[float] = [3.0, 3.0]
+var _placement_ceiling := 1.18
+var _placement_clock := -1.0
+var _collecting := false
 var hand_cards: Array[MeshInstance3D] = []
 var hand_homes: Array[Transform3D] = []
 var hand_targets: Array[Area3D] = []
 var hand_rest: Array[Transform3D] = []
 var hand_focus: Array[Vector2] = []
-var hand_returns: Array[MeshInstance3D] = []
+var _inspection: InspectionTransit
 var lane_cards: Array[MeshInstance3D] = []
 var lane_homes: Array[Transform3D] = []
 var lane_frames: Array[Node3D] = []
@@ -86,6 +119,8 @@ var hit_poses: Array[Transform3D] = []
 
 
 func reset(model: CardTable) -> void:
+	finish_placement()
+	_placement_clock = -1.0
 	for child in get_children():
 		remove_child(child)
 		child.queue_free()
@@ -95,7 +130,7 @@ func reset(model: CardTable) -> void:
 	hand_targets.clear()
 	hand_rest.clear()
 	hand_focus.clear()
-	hand_returns.clear()
+	_inspection = null
 	lane_cards.clear()
 	lane_cards.resize(CardTable.LANES)
 	lane_homes.clear()
@@ -120,7 +155,7 @@ func reset(model: CardTable) -> void:
 	struck = null
 	strike_elapsed = 0.0
 	clock = 0.0
-	buried.assign([false, false])
+	buried.assign([table.is_buried(false), table.is_buried(true)])
 	shadows.clear()
 	burrows.clear()
 	shadow_texture = _make_shadow_texture()
@@ -135,13 +170,18 @@ func reset(model: CardTable) -> void:
 	edge_mesh = BoxMesh.new()
 	edge_mesh.size = Vector3(SIZE.x, 0.0025, SIZE.y)
 	edge_material = StandardMaterial3D.new()
-	edge_material.albedo_color = Color("#a58a58")
+	edge_material.albedo_color = CHAPTER_EDGES[clampi(chapter, 1, 3) - 1]
 	edge_material.roughness = 0.94
 	for lane in CardTable.LANES:
 		var home := Transform3D(Basis.IDENTITY, Vector3((lane - 1.5) * 0.26, 0.779, 0.18))
 		lane_homes.append(home)
 		_target("CardTarget_Lane_%d" % lane, home, Target.LANE, lane)
 		lane_frames.append(_frame(Vector3(home.origin.x, 0.777, home.origin.z)))
+		if not table.lanes[lane].is_empty():
+			var placed := _card(table.lanes[lane])
+			lane_cards[lane] = placed
+			placed.transform = home
+			_ensure_shadow(placed)
 		var enemy_home := Transform3D(Basis.IDENTITY, Vector3(home.origin.x, 0.781, -0.18))
 		var intent_home := Transform3D(Basis(Vector3.RIGHT, 0.22).scaled(Vector3.ONE * 0.84),
 				Vector3(home.origin.x, 0.82, -0.49))
@@ -154,7 +194,7 @@ func reset(model: CardTable) -> void:
 		stack.name = "DeckEdges_%d" % deck
 		add_child(stack)
 		deck_edges.append(stack)
-		var card := _face("Deck_%d" % deck, _back(deck))
+		var card := _face("Deck_%d" % deck, _back(deck), true)
 		(card.material_override as ShaderMaterial).set_shader_parameter("readiness", 0.0)
 		deck_cards.append(card)
 		deck_targets.append(_target("CardTarget_Deck_%d" % deck,
@@ -177,11 +217,195 @@ func reset(model: CardTable) -> void:
 	sync_opposition()
 
 
+func begin_placement(camera: Camera3D, collecting: bool = false,
+		destination_camera: Transform3D = Transform3D.IDENTITY, destination_fov: float = 55.0) -> void:
+	finish_placement()
+	_placement_clock = -1.0
+	_collecting = collecting
+	for group: Array in [deck_cards, deck_edges]:
+		for node: Node3D in group:
+			_placement_homes[node] = node.transform
+	for group: Array in [hand_cards, lane_cards, enemy_cards, intent_cards]:
+		for node: Node3D in group:
+			if is_instance_valid(node):
+				_placement_cards.append(node)
+				_placement_homes[node] = node.transform
+	if collecting:
+		# Peel the highest fan planes first, including a card left raised by hover.
+		var normal := Basis(Vector3.RIGHT, 0.47).y
+		_placement_cards.sort_custom(func(a: Node3D, b: Node3D) -> bool:
+			return a.position.dot(normal) > b.position.dot(normal))
+	var counts: Array[int] = [0, 0]
+	for node in _placement_cards:
+		var pile := CardTable.SOULS if CardTable.is_sacrifice(String(node.get_meta("card_id", ""))) else CardTable.MAIN
+		_placement_piles.append(pile)
+		counts[pile] += 1
+	var levels: Array[int] = [0, 0]
+	# Clear the actual card packets, not the balance's crown in a different lane.
+	_placement_ceiling = 1.18
+	for i in _placement_cards.size():
+		var node := _placement_cards[i] as MeshInstance3D
+		var pile := _placement_piles[i]
+		var level := levels[pile] + 1 if collecting else counts[pile] - levels[pile]
+		levels[pile] += 1
+		var top := _placement_homes[deck_cards[pile]].origin
+		var basis := Basis.IDENTITY.scaled(node.basis.get_scale())
+		_placement_stacks.append(Transform3D(basis, top + Vector3.UP * (0.004 + level * HAND_STEP)))
+		var home := _placement_homes[node]
+		_placement_ceiling = maxf(_placement_ceiling,
+				maxf(home.origin.y + CardMotion.support(home, Vector3.UP),
+				top.y + counts[pile] * HAND_STEP) + 0.08)
+	for pile in 2:
+		var bounds := _placement_homes[deck_edges[pile]] * visual_bounds(deck_edges[pile])
+		bounds = bounds.merge(_placement_homes[deck_cards[pile]] * deck_cards[pile].get_aabb())
+		for i in _placement_cards.size():
+			if _placement_piles[i] == pile:
+				bounds = bounds.merge(_placement_stacks[i] * (_placement_cards[i] as MeshInstance3D).get_aabb())
+		_placement_lifts[pile] = overhead_lift(global_transform * bounds, camera.global_transform, camera.fov)
+		if destination_camera != Transform3D.IDENTITY:
+			_placement_lifts[pile] = maxf(_placement_lifts[pile],
+					overhead_lift(global_transform * bounds, destination_camera, destination_fov))
+
+
+func cards_duration() -> float:
+	return 0.0 if _placement_cards.is_empty() else _carry_duration() \
+			+ _carry_stagger() * (_placement_cards.size() - 1)
+
+
+func _carry_duration() -> float:
+	return CARRY_DURATION if _collecting else DEAL_DURATION
+
+
+func _carry_stagger() -> float:
+	return CARRY_STAGGER if _collecting else DEAL_STAGGER
+
+
+func animate_placement(time: float) -> void:
+	# All targets remain at their authored positions. Only the physical packet moves.
+	var offsets: Array[Vector3] = []
+	for pile in 2:
+		var start := cards_duration() + DECK_COLLECT_DELAY + pile * DECK_STAGGER \
+				if _collecting else (1 - pile) * DECK_STAGGER
+		var duration := DECK_RETRACT_DURATION if _collecting else DECK_DURATION
+		var phase := clampf((time - start) / duration, 0.0, 1.0)
+		var away := weighted(phase if _collecting else 1.0 - phase)
+		var offset := Vector3(0, _placement_lifts[pile] * away,
+				(-0.035 if pile == 0 else 0.035) * sin(PI * away))
+		offsets.append(offset)
+		for node: Node3D in [deck_cards[pile], deck_edges[pile]]:
+			var home := _placement_homes[node]
+			home.origin += offset
+			node.transform = home
+		var packet_visible := deck_cards[pile].visible or deck_edges[pile].get_child_count() > 0 \
+				or _placement_piles.has(pile)
+		if packet_visible and _placement_clock <= start and time > start and _collecting:
+			cue.emit("deck_lift", deck_cards[pile].global_position)
+		if packet_visible and _placement_clock < start + DECK_DURATION \
+				and time >= start + DECK_DURATION and not _collecting:
+			cue.emit("deck_land", deck_cards[pile].global_position)
+	for i in _placement_cards.size():
+		var node := _placement_cards[i] as MeshInstance3D
+		var home := _placement_homes[node]
+		var stack := _placement_stacks[i]
+		stack.origin += offsets[_placement_piles[i]]
+		var start := i * _carry_stagger() + (0.0 if _collecting else DEAL_START)
+		var duration := _carry_duration()
+		var phase := clampf((time - start) / duration, 0.0, 1.0)
+		node.transform = carry_pose(home if _collecting else stack,
+				stack if _collecting else home, phase, _placement_ceiling)
+		if _placement_clock <= start and time > start:
+			cue.emit("card_lift", node.global_position)
+		if _placement_clock < start + duration and time >= start + duration:
+			cue.emit("card_stack" if _collecting else "card_land", node.global_position)
+		if burrows.has(node):
+			# Carry the existing raised ink/rift with its owner; never cut it off in place.
+			var rift: MeshInstance3D = burrows[node]
+			rift.transform = node.transform
+			rift.position += node.basis.y * 0.004
+	_animate_shadows(1.0)
+	for card: MeshInstance3D in shadows:
+		var shadow: Decal = shadows[card]
+		var color := shadow.modulate
+		color.a *= 1.0 - smoothstep(0.10, 0.60, card.position.y - CardMotion.TABLE_Y)
+		shadow.modulate = color
+	_placement_clock = time
+
+
+func finish_placement() -> void:
+	_placement_homes.clear()
+	_placement_cards.clear()
+	_placement_stacks.clear()
+	_placement_piles.clear()
+
+
+static func weighted(value: float) -> float:
+	var t := clampf(value, 0.0, 1.0)
+	return t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+
+
+static func overhead_lift(bounds: AABB, camera_pose: Transform3D, fov: float) -> float:
+	# Every corner must clear the top frustum plane, not just the object's origin.
+	var normal := camera_pose.basis.y + camera_pose.basis.z * tan(deg_to_rad(fov) * 0.5)
+	var lift := 0.0
+	for i in 8:
+		lift = maxf(lift, (0.12 - normal.dot(bounds.get_endpoint(i) - camera_pose.origin)) / normal.y)
+	return maxf(0.85, lift)
+
+
+static func visual_bounds(root: Node3D) -> AABB:
+	var bounds := AABB()
+	if root is MeshInstance3D or root is MultiMeshInstance3D:
+		bounds = (root as VisualInstance3D).get_aabb()
+	for child in root.get_children():
+		if child is Node3D and child.visible:
+			var part: AABB = child.transform * visual_bounds(child)
+			if part.size != Vector3.ZERO:
+				bounds = part if bounds.size == Vector3.ZERO else bounds.merge(part)
+	return bounds
+
+
+static func carry_pose(source: Transform3D, destination: Transform3D, phase: float,
+		ceiling: float) -> Transform3D:
+	var rise := weighted(phase / 0.30)
+	var across := weighted((phase - 0.32) / 0.36)
+	var turn := weighted((phase - 0.30) / 0.48)
+	var settle := weighted((phase - 0.80) / 0.20)
+	var pose := source.interpolate_with(destination, turn)
+	pose.origin = source.origin.lerp(destination.origin, across)
+	var cruise := maxf(ceiling, maxf(source.origin.y, destination.origin.y) + 0.08)
+	pose.origin.y = lerpf(lerpf(source.origin.y, cruise, rise)
+			+ sin(PI * across) * 0.025, destination.origin.y, settle)
+	var airborne := minf(rise, 1.0 - settle)
+	var safe_from := _carry_waypoint(source.origin)
+	var safe_to := _carry_waypoint(destination.origin)
+	var clearance := safe_from.lerp(safe_to, across)
+	var lift_inset := weighted(airborne / 0.35)
+	pose.origin.x = lerpf(pose.origin.x, clearance.x, lift_inset)
+	pose.origin.z = lerpf(pose.origin.z, clearance.z, lift_inset)
+	# Interpolate fixed raised waypoints, rather than clipping a moving pose:
+	# the horizontal gesture keeps its continuous acceleration at the frame edge.
+	var from_limit := lerpf(0.57, 0.35, smoothstep(0.35, 0.65, safe_from.z))
+	var to_limit := lerpf(0.57, 0.35, smoothstep(0.35, 0.65, safe_to.z))
+	var inside := lerpf(clampf(safe_from.x, -from_limit, from_limit),
+			clampf(safe_to.x, -to_limit, to_limit), across)
+	pose.origin.x = lerpf(pose.origin.x, inside, weighted((airborne - 0.45) / 0.55))
+	return CardMotion.above_board(pose)
+
+
+static func _carry_waypoint(point: Vector3) -> Vector3:
+	# Pull a raised hand card inside the bottom edge; leave its resting target.
+	point.z -= 0.045 * smoothstep(0.50, 0.75, point.z)
+	if point.z < 0.35:
+		# The altar pan's outer lip reaches x=-0.482; lift inside that lip.
+		point.x = maxf(point.x, -0.36)
+	return point
+
+
 func drawn(deck: int) -> void:
 	var card := _add_hand_card(table.hand.back())
 	card.transform = Transform3D(Basis(Vector3.RIGHT, PI),
 			_deck_position(deck) + Vector3(0.0, LAYER_HEIGHT * (table.remaining(deck) + 1) + 0.01, 0.0))
-	_fly(card, 0.24)
+	_fly(card, 0.24, DRAW_DURATION)
 	_reflow_hand()
 	_refresh_decks()
 
@@ -195,7 +419,6 @@ func played(hand_index: int, lane: int, offerings: Array[int]) -> void:
 	hand_cards.remove_at(hand_index)
 	hand_rest.remove_at(hand_index)
 	hand_focus.remove_at(hand_index)
-	hand_returns.erase(placed)
 	var old_target := hand_targets[hand_index]
 	hand_targets.remove_at(hand_index)
 	remove_child(old_target)
@@ -203,7 +426,7 @@ func played(hand_index: int, lane: int, offerings: Array[int]) -> void:
 	lane_cards[lane] = placed
 	_ensure_shadow(placed)
 	if lane in offerings:
-		_fly(placed, 0.16, 0.37)
+		_fly(placed, 0.16, REPLACE_PLAY_DURATION)
 		flights[placed].time = -0.20 / flights[placed].duration
 	else:
 		_fly(placed, 0.16)
@@ -213,17 +436,26 @@ func played(hand_index: int, lane: int, offerings: Array[int]) -> void:
 
 func animate(delta: float, selected: int, offerings: Array[int], hover_kind: int,
 		hover_index: int, inspect_kind: int, inspect_index: int, camera: Camera3D) -> void:
-	var inspection := _inspection_home(camera)
+	var inspected := _inspection_mesh(inspect_kind, inspect_index)
+	if inspected != null and (_inspection == null or _inspection.card != inspected):
+		_inspection = InspectionTransit.new()
+		_inspection.card = inspected
+		_inspection.kind = inspect_kind
+		_inspection.index = inspect_index
+	elif inspected == null and _inspection != null and not _inspection.returning:
+		return_inspection()
+	if _inspection != null and not _inspection.returning:
+		_inspection.view = _inspection_home(camera)
 	clock += delta
 	_update_hit_poses()
 	var rim_weight := 1.0 - exp(-delta * RIM_RESPONSE)
 	var focus := hover_index if hover_kind == Target.HAND else selected
 	var strength := 1.0 if hover_kind == Target.HAND else FAN_PARKED
-	if inspect_kind != Target.NONE:
-		focus = -1
-	_animate_hand(delta, focus, strength, inspect_kind, inspect_index, inspection)
+	if _inspection != null and _inspection.kind == Target.HAND:
+		focus = _inspection.index
+		strength = 1.0
+	_animate_hand(delta, focus, strength)
 	for i in hand_cards.size():
-		hand_cards[i].visible = inspect_kind == Target.NONE or (inspect_kind == Target.HAND and inspect_index == i)
 		var attention := 0.0
 		if inspect_kind == Target.NONE:
 			if selected == i:
@@ -232,6 +464,20 @@ func animate(delta: float, selected: int, offerings: Array[int], hover_kind: int
 				attention = 0.15
 		_mark(hand_cards[i], attention, GOLD, rim_weight)
 		_animate_engraving(hand_cards[i], delta)
+	_animate_player_lanes(delta, selected, offerings, hover_kind, hover_index, rim_weight)
+	_animate_decks(delta, hover_kind, hover_index, rim_weight)
+	_animate_opposition(delta, hover_kind, hover_index, rim_weight)
+	if not retiring.is_empty():
+		for key in retiring.keys():
+			var card: MeshInstance3D = key
+			if retiring[card].animate(delta):
+				_dispose_card(card)
+	_animate_shadows(delta)
+	_animate_choir()
+
+
+func _animate_player_lanes(delta: float, selected: int, offerings: Array[int],
+		hover_kind: int, hover_index: int, rim_weight: float) -> void:
 	for lane in CardTable.LANES:
 		var legal := selected >= 0 and table.can_play(selected, lane, offerings)
 		var card := lane_cards[lane]
@@ -247,10 +493,11 @@ func animate(delta: float, selected: int, offerings: Array[int], hover_kind: int
 		if card == null:
 			continue
 		var home := lane_homes[lane]
-		if inspect_kind == Target.LANE and inspect_index == lane:
-			home = inspection
-		_animate_board(card, home, delta, false, inspect_kind == Target.LANE and inspect_index == lane)
+		_animate_board(card, home, delta, false, false)
 		_mark(card, frame_attention, color, rim_weight)
+
+
+func _animate_decks(delta: float, hover_kind: int, hover_index: int, rim_weight: float) -> void:
 	for deck in deck_cards.size():
 		var available := table.needs_draw and not table.resolving and strike == null and table.result == 0 \
 				and table.remaining(deck) > 0
@@ -262,34 +509,27 @@ func animate(delta: float, selected: int, offerings: Array[int], hover_kind: int
 		_mark(deck_cards[deck], attention, GOLD if available else BLOOD, rim_weight)
 		var material := deck_cards[deck].material_override as ShaderMaterial
 		var current: float = material.get_shader_parameter("readiness")
-		material.set_shader_parameter("readiness", lerpf(current, 1.0 if available else 0.0, rim_weight))
+		var readiness := lerpf(current, 1.0 if available else 0.0, rim_weight)
+		if readiness != current:
+			material.set_shader_parameter("readiness", readiness)
+
+
+func _animate_opposition(delta: float, hover_kind: int, hover_index: int, rim_weight: float) -> void:
 	for lane in CardTable.LANES:
 		for kind in [Target.ENEMY, Target.INTENT]:
 			var card: MeshInstance3D = enemy_cards[lane] if kind == Target.ENEMY else intent_cards[lane]
 			if card == null:
 				continue
 			var home: Transform3D = enemy_homes[lane] if kind == Target.ENEMY else intent_homes[lane]
-			if inspect_kind == kind and inspect_index == lane:
-				home = inspection
-			_animate_board(card, home, delta, true, inspect_kind == kind and inspect_index == lane,
-					kind == Target.INTENT)
+			_animate_board(card, home, delta, true, kind == Target.INTENT)
 			var hovered: bool = hover_kind == kind and hover_index == lane
 			_mark(card, 0.8 if hovered else (0.12 if kind == Target.INTENT else 0.0),
 					GOLD if hovered else LEGAL, rim_weight)
-	if not retiring.is_empty():
-		for key in retiring.keys():
-			var card: MeshInstance3D = key
-			if retiring[card].animate(delta):
-				_dispose_card(card)
-	_animate_shadows(delta)
-	_animate_choir()
 
 
-func _animate_hand(delta: float, focus: int, strength: float, inspect_kind: int,
-		inspect_index: int, inspection: Transform3D) -> void:
+func _animate_hand(delta: float, focus: int, strength: float) -> void:
 	var count := hand_cards.size()
 	var tilt := Basis(Vector3.RIGHT, 0.47)
-	var decay := exp(-FAN_RATE * delta)
 	var rest_weight := 1.0 - exp(-13.0 * delta)
 	var opens: Array[float] = []
 	var right_gaps: Array[float] = []
@@ -298,11 +538,7 @@ func _animate_hand(delta: float, focus: int, strength: float, inspect_kind: int,
 	for i in count:
 		hand_rest[i] = hand_rest[i].interpolate_with(hand_homes[i], rest_weight)
 		var target := strength if i == focus else 0.0
-		var state := hand_focus[i]
-		# Exact two-pole response: both pose and its velocity survive reversals.
-		var response := state.x - target
-		hand_focus[i] = Vector2(target + response * decay,
-				target + (state.y - target + response * FAN_RATE * delta) * decay)
+		hand_focus[i] = _two_pole(hand_focus[i], target, delta)
 		var opening := smoothstep(0.0, FAN_OPEN, hand_focus[i].y)
 		opens.append(opening)
 		total_open += opening
@@ -325,14 +561,11 @@ func _animate_hand(delta: float, focus: int, strength: float, inspect_kind: int,
 		home.origin += tilt * Vector3(shift, 0.12 * lift,
 				0.014 * lift + 0.006 * sin(PI * progress))
 		var card := hand_cards[i]
-		if inspect_kind == Target.HAND and inspect_index == i:
-			if not hand_returns.has(card):
-				hand_returns.append(card)
-			_animate_card(card, inspection, delta)
-		elif flights.has(card) or hand_returns.has(card):
+		if _inspection != null and _inspection.card == card:
+			var ready := progress >= FAN_OPEN
+			_animate_inspection(card, home, tilt.y, delta, ready)
+		elif flights.has(card):
 			_animate_card(card, home, delta)
-			if not flights.has(card) and card.transform.is_equal_approx(home):
-				hand_returns.erase(card)
 		else:
 			# Do not lerp this pose again: gaps and depth share one geometric phase.
 			card.transform = home
@@ -340,16 +573,37 @@ func _animate_hand(delta: float, focus: int, strength: float, inspect_kind: int,
 		prefix_right += right_gaps[i] * opens[i]
 
 
+func _inspection_mesh(kind: int, index: int) -> MeshInstance3D:
+	var cards: Array[MeshInstance3D]
+	match kind:
+		Target.HAND:
+			cards = hand_cards
+		Target.LANE:
+			cards = lane_cards
+		Target.ENEMY:
+			cards = enemy_cards
+		Target.INTENT:
+			cards = intent_cards
+		_:
+			return null
+	return cards[index] if index >= 0 and index < cards.size() else null
+
+
 func inspected_id(kind: int, index: int) -> String:
-	if kind == Target.HAND:
-		return table.hand[index]
-	if kind == Target.LANE:
-		return table.lanes[index]
-	if kind == Target.ENEMY:
-		return table.enemies[index]
-	if kind == Target.INTENT:
-		return table.intents[index]
-	return ""
+	var card := _inspection_mesh(kind, index)
+	if card == null or flights.has(card):
+		return ""
+	return String(card.get_meta("card_id"))
+
+
+func return_inspection() -> void:
+	# Called synchronously by right-click, before another input event can arrive.
+	if _inspection != null:
+		_inspection.returning = true
+
+
+func busy() -> bool:
+	return not flights.is_empty() or (_inspection != null and _inspection.returning)
 
 
 func refuse_draw(deck: int) -> void:
@@ -397,7 +651,7 @@ func begin_step(step: CardTable.Step) -> void:
 	if step.kind == "hit":
 		striker = enemy_cards[step.lane] if step.enemy else lane_cards[step.lane]
 		struck = null if step.direct else (lane_cards[step.target_lane] if step.enemy else enemy_cards[step.target_lane])
-		if step.card_id == "dead_choir":
+		if CardTable.has_seal(step.card_id, "dead_choir"):
 			choir_ghost.visible = true
 			(choir_ghost.material_override as ShaderMaterial).set_shader_parameter("illustration",
 					(striker.material_override as ShaderMaterial).get_shader_parameter("illustration"))
@@ -419,9 +673,9 @@ func begin_step(step: CardTable.Step) -> void:
 		if step.enemy:
 			enemy_targets[step.lane].collision_layer = 0
 			enemy_targets[step.target_lane].collision_layer = 2
-		_fly(card, 0.006 if step.card_id == "stone_guardian" else 0.055,
+		_fly(card, 0.006 if CardTable.has_seal(step.card_id, "stone_guardian") else 0.055,
 				CardMotion.duration(step), maxf(CardMotion.TABLE_Y,
-				_move_clearance(step) if step.card_id == "stone_guardian" else 0.0))
+				_move_clearance(step) if CardTable.has_seal(step.card_id, "stone_guardian") else 0.0))
 	elif step.kind in ["dive", "rise"]:
 		buried[1 if step.enemy else 0] = step.kind == "dive"
 	elif step.kind == "evolve":
@@ -499,10 +753,10 @@ func _set_stats(card: MeshInstance3D, id: String, health: int, attack: int) -> v
 		material.set_shader_parameter("attack_plate", ATTACK_PLATES[attack])
 	if previous.y >= 0 and health > previous.y:
 		material.set_shader_parameter("healing", 1.0)
-	if id == "carrion_crow" and previous.x >= 0 and attack > previous.x:
+	if CardTable.has_seal(id, "carrion_crow") and previous.x >= 0 and attack > previous.x:
 		material.set_shader_parameter("feeding", 1.0)
 	card.set_meta("chalice_target", float(health) / maxf(1.0, table.base_health(id)))
-	material.set_shader_parameter("ritual", 1.0 if id == "bell_ringer" and attack > table.base_attack(id) else 0.0)
+	material.set_shader_parameter("ritual", 1.0 if CardTable.has_seal(id, "bell_ringer") and attack > table.base_attack(id) else 0.0)
 
 
 func _set_identity(card: MeshInstance3D, id: String) -> void:
@@ -523,10 +777,16 @@ func _animate_engraving(card: MeshInstance3D, delta: float) -> void:
 	material.set_shader_parameter("life_clock", clock)
 	var fill: float = material.get_shader_parameter("chalice")
 	var target: float = card.get_meta("chalice_target", 1.0)
-	material.set_shader_parameter("chalice", lerpf(fill, target, 1.0 - exp(-delta * 5.0)))
+	if fill != target:
+		var chalice := lerpf(fill, target, 1.0 - exp(-delta * 5.0))
+		if chalice != fill:
+			material.set_shader_parameter("chalice", chalice)
 	for parameter in ["healing", "feeding"]:
 		var amount: float = material.get_shader_parameter(parameter)
-		material.set_shader_parameter(parameter, amount * exp(-delta * 4.0))
+		if amount != 0.0:
+			var faded := amount * exp(-delta * 4.0)
+			if faded != amount:
+				material.set_shader_parameter(parameter, faded)
 
 
 func _target_home() -> Vector3:
@@ -543,7 +803,8 @@ func _combat_home(card: MeshInstance3D, home: Transform3D, enemy: bool, sample_c
 	var id: String = card.get_meta("card_id")
 	var material := card.material_override as ShaderMaterial
 	var phase: float = material.get_shader_parameter("life_phase")
-	return CardMotion.idle(home, id, sample_clock, phase, id == "grave_worm" and buried[1 if enemy else 0])
+	return CardMotion.idle(home, id, sample_clock, phase,
+			CardTable.has_seal(id, "grave_worm") and buried[1 if enemy else 0])
 
 
 func _update_hit_poses(frame_delta: float = 0.0) -> void:
@@ -574,30 +835,33 @@ func _move_clearance(step: CardTable.Step) -> float:
 
 
 func _animate_board(card: MeshInstance3D, home: Transform3D, delta: float,
-		enemy: bool, inspected: bool, intent: bool = false) -> void:
+		enemy: bool, intent: bool) -> void:
 	var id: String = card.get_meta("card_id")
 	var material := card.material_override as ShaderMaterial
 	var phase: float = material.get_shader_parameter("life_phase")
-	var submerged := not intent and id == "grave_worm" and buried[1 if enemy else 0]
+	var submerged := not intent and CardTable.has_seal(id, "grave_worm") and buried[1 if enemy else 0]
+	var inspected := _inspection != null and _inspection.card == card
 	card.set_meta("buried", submerged)
-	var pose := home if inspected or intent else CardMotion.idle(home, id, clock, phase, submerged)
+	var pose := home if intent else CardMotion.idle(home, id, clock, phase, submerged)
 	if inspected and flights.has(card) and flights[card].time < 0.0:
 		flights.erase(card)
 	material.set_shader_parameter("hurt", 0.0)
 	material.set_shader_parameter("cocoon", 0.0)
 	material.set_shader_parameter("action", 0.0)
-	if not inspected and strike != null and strike.kind == "hit" and card == striker:
+	if inspected:
+		_animate_inspection(card, pose, Vector3.UP, delta, true)
+	elif strike != null and strike.kind == "hit" and card == striker:
 		card.transform = hit_poses[0]
 		material.set_shader_parameter("action", CardMotion.envelope(strike, strike_elapsed))
 		if strike.retaliation > 0 and strike_elapsed >= CardMotion.impact_at(strike):
 			material.set_shader_parameter("hurt",
 					sin(PI * clampf((strike_elapsed - CardMotion.impact_at(strike)) / 0.28, 0.0, 1.0)))
-	elif not inspected and strike != null and strike.kind == "hit" and card == struck:
+	elif strike != null and strike.kind == "hit" and card == struck:
 		card.transform = hit_poses[1]
 		if strike_elapsed >= CardMotion.impact_at(strike):
 			material.set_shader_parameter("hurt",
 					sin(PI * clampf((strike_elapsed - CardMotion.impact_at(strike)) / 0.28, 0.0, 1.0)))
-	elif not inspected and strike != null and strike.kind == "evolve" and card == striker:
+	elif strike != null and strike.kind == "evolve" and card == striker:
 		_animate_card(card, CardMotion.evolve(pose, strike_elapsed), delta)
 		material.set_shader_parameter("cocoon", sin(PI * clampf(strike_elapsed / 0.92, 0.0, 1.0)))
 	else:
@@ -607,7 +871,7 @@ func _animate_board(card: MeshInstance3D, home: Transform3D, delta: float,
 	var waiting := flights.has(card) and flights[card].time < 0.0
 	if not inspected and not intent and not waiting:
 		card.transform = CardMotion.above_board(card.transform)
-	if id == "grave_worm" and not intent:
+	if CardTable.has_seal(id, "grave_worm") and not intent:
 		var amount := 0.0 if inspected or flights.has(card) else (
 				CardMotion.burrow_amount(submerged, strike, strike_elapsed, enemy))
 		_animate_burrow(card, home, amount)
@@ -670,6 +934,8 @@ func _retire(card: MeshInstance3D, sacrifice: bool = false) -> void:
 
 
 func _dispose_card(card: MeshInstance3D) -> void:
+	if _inspection != null and _inspection.card == card:
+		_inspection = null
 	if striker == card:
 		striker = null
 	if struck == card:
@@ -684,6 +950,80 @@ func _dispose_card(card: MeshInstance3D) -> void:
 		burrows[card].queue_free()
 		burrows.erase(card)
 	card.queue_free()
+
+
+func _inspection_ceiling(axis: Vector3, owner: MeshInstance3D) -> float:
+	var ceiling := -INF
+	var tilt := Basis(Vector3.RIGHT, 0.47)
+	for i in hand_cards.size():
+		if hand_cards[i] == owner:
+			continue
+		var home := hand_rest[i]
+		# Bound any pending hover, not just the preceding rendered frame.
+		var top := axis.dot(CardMotion.center(home)) + CardMotion.support(home, axis)
+		top += 0.12 * absf(axis.dot(tilt.y)) + 0.020 * absf(axis.dot(tilt.z))
+		ceiling = maxf(ceiling, top)
+	for group in [lane_cards, enemy_cards, intent_cards]:
+		for other: MeshInstance3D in group:
+			if other == null or other == owner or not other.visible:
+				continue
+			var top := axis.dot(CardMotion.center(other.transform)) + CardMotion.support(other.transform, axis)
+			# Includes the full existing Idle envelope and raised worm paper.
+			top += 0.04
+			ceiling = maxf(ceiling, top)
+	return ceiling
+
+
+static func _two_pole(state: Vector2, target: float, delta: float) -> Vector2:
+	# Exact two-pole response: both pose and its velocity survive reversals.
+	var decay := exp(-FAN_RATE * delta)
+	var response := state.x - target
+	return Vector2(target + response * decay,
+			target + (state.y - target + response * FAN_RATE * delta) * decay)
+
+
+func _animate_inspection(card: MeshInstance3D, home: Transform3D,
+		axis: Vector3, delta: float, ready: bool) -> void:
+	var state := _inspection
+	if state.ceiling == -INF:
+		state.ceiling = _inspection_ceiling(axis, card)
+		if state.ceiling == -INF:
+			state.ceiling = axis.dot(CardMotion.center(home))
+	var target := 0.0 if state.returning or not ready else 1.0
+	state.progress = _two_pole(state.progress, target, delta)
+	card.transform = _inspection_bridge(home, state.view, state.progress.y, axis, state.ceiling)
+	if state.returning and state.progress.y < 0.22 \
+			and card.position.distance_to(home.origin) <= CardMotion.FLOOR_GAP:
+		card.transform = home
+		_inspection = null
+
+
+static func _inspection_bridge(home: Transform3D, view: Transform3D, progress: float,
+		axis: Vector3, ceiling: float) -> Transform3D:
+	var a := home.basis.get_scale()
+	var b := view.basis.get_scale()
+	var scale := Vector3(maxf(a.x, b.x), maxf(a.y, b.y), maxf(a.z, b.z))
+	var radius := (Vector3(CardMotion.HALF_WIDTH, CardMotion.THICKNESS * 0.5,
+			CardMotion.HALF_LENGTH) * scale).length()
+	var plane := ceiling + radius + CardMotion.CONTACT_GAP
+	if axis == Vector3.UP:
+		# bridge raises the origin; reserve the complete rotation sphere below its center.
+		var clearance := plane + CardMotion.THICKNESS * 0.5 \
+				- CardMotion.THICKNESS - CardMotion.CONTACT_GAP - CardMotion.FLOOR_GAP
+		return CardMotion.bridge(home, view, progress, clearance)
+	var raised_home := home
+	var raised_view := view
+	raised_home.origin += axis * maxf(0.0, plane - axis.dot(CardMotion.center(home)))
+	raised_view.origin += axis * maxf(0.0, plane - axis.dot(CardMotion.center(view)))
+	if progress <= 0.22:
+		return home.interpolate_with(raised_home, weighted(progress / 0.22))
+	if progress < 0.78:
+		var weight := weighted((progress - 0.22) / 0.56)
+		var pose := raised_home.interpolate_with(raised_view, weight)
+		var center := CardMotion.center(raised_home).lerp(CardMotion.center(raised_view), weight)
+		pose.origin = center + pose.basis.y * CardMotion.THICKNESS * 0.5
+		return pose
+	return raised_view.interpolate_with(view, weighted((progress - 0.78) / 0.22))
 
 
 func _make_shadow_texture() -> ImageTexture:
@@ -805,7 +1145,7 @@ func _back(deck: int) -> String:
 	return "main_back" if deck == CardTable.MAIN else "soul_back"
 
 
-func _face(node_name: String, illustration: String) -> MeshInstance3D:
+func _face(node_name: String, illustration: String, card_back: bool = false) -> MeshInstance3D:
 	var card := MeshInstance3D.new()
 	card.name = node_name
 	card.mesh = face_mesh
@@ -813,6 +1153,10 @@ func _face(node_name: String, illustration: String) -> MeshInstance3D:
 	card.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var material := ShaderMaterial.new()
 	material.shader = PARCHMENT
+	material.set_shader_parameter("chapter", chapter)
+	material.set_shader_parameter("card_back", card_back)
+	if card_back:
+		material.set_shader_parameter("soul_back", illustration == _back(CardTable.SOULS))
 	material.set_shader_parameter("illustration", load("res://assets/cards/%s.svg" % illustration))
 	material.set_shader_parameter("attention", 0.0)
 	material.set_shader_parameter("mark_color", GOLD)
@@ -823,7 +1167,7 @@ func _face(node_name: String, illustration: String) -> MeshInstance3D:
 
 func _card(card_id: String) -> MeshInstance3D:
 	var card := _face("Card_" + card_id, card_id)
-	if card_id == "grave_worm":
+	if CardTable.has_seal(card_id, "grave_worm"):
 		card.mesh = burrow_mesh
 		card.custom_aabb = AABB(Vector3(-0.1, 0, -0.145), Vector3(0.2, 0.04, 0.29))
 	_set_identity(card, card_id)
@@ -834,7 +1178,7 @@ func _card(card_id: String) -> MeshInstance3D:
 	edge.layers = 2
 	edge.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	card.add_child(edge)
-	var back := _face("CardBack", _back(CardTable.SOULS if card_id == "lost_soul" else CardTable.MAIN))
+	var back := _face("CardBack", _back(CardTable.SOULS if CardTable.is_sacrifice(card_id) else CardTable.MAIN), true)
 	back.reparent(card, false)
 	back.position.y = -CARD_THICKNESS
 	back.rotation.x = PI
@@ -884,13 +1228,16 @@ func _frame(point: Vector3) -> Node3D:
 	return frame
 
 
-func _fly(card: MeshInstance3D, height: float, duration: float = 0.48, clearance: float = 0.0) -> void:
+func _fly(card: MeshInstance3D, height: float, duration: float = PLAY_DURATION, clearance: float = 0.0) -> void:
 	var flight := Flight.new()
 	flight.start = card.transform
 	flight.height = height
 	flight.duration = duration
 	flight.clearance = clearance
 	flights[card] = flight
+	var hand_index := hand_cards.find(card)
+	if hand_index >= 0:
+		hand_targets[hand_index].collision_layer = 0
 
 
 func _animate_card(card: MeshInstance3D, home: Transform3D, delta: float) -> void:
@@ -908,6 +1255,9 @@ func _animate_card(card: MeshInstance3D, home: Transform3D, delta: float) -> voi
 			card.position.y += sin(progress * PI) * flight.height
 		if flight.time >= 1.0:
 			flights.erase(card)
+			var hand_index := hand_cards.find(card)
+			if hand_index >= 0:
+				hand_targets[hand_index].collision_layer = 2
 	else:
 		card.transform = card.transform.interpolate_with(home, 1.0 - exp(-delta * 13.0))
 
@@ -917,14 +1267,19 @@ func _mark(card: MeshInstance3D, attention: float, color: Color, weight: float) 
 	var current: float = material.get_shader_parameter("attention")
 	var tint: Color = material.get_shader_parameter("mark_color")
 	var mark := _blend_mark(Color(tint, current), attention, color, weight)
-	material.set_shader_parameter("mark_color", Color(mark, 1.0))
-	material.set_shader_parameter("attention", mark.a)
+	var next_tint := Color(mark, 1.0)
+	if next_tint != tint:
+		material.set_shader_parameter("mark_color", next_tint)
+	if mark.a != current:
+		material.set_shader_parameter("attention", mark.a)
 
 
 func _mark_frame(lane: int, attention: float, color: Color, weight: float) -> void:
 	var material := lane_frame_materials[lane]
-	var mark := _blend_mark(material.albedo_color, attention, color, weight)
-	material.albedo_color = mark
+	var current := material.albedo_color
+	var mark := _blend_mark(current, attention, color, weight)
+	if mark != current:
+		material.albedo_color = mark
 	lane_frames[lane].visible = mark.a > 0.001
 
 

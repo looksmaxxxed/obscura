@@ -21,7 +21,12 @@ const IDS := [
 
 
 static func kind(id: String) -> int:
-	return IDS.find(id) + 1
+	return IDS.find(_motion_id(id)) + 1
+
+
+static func _motion_id(id: String) -> String:
+	var seal := CardTable.mechanic(id)
+	return {"colony": "acolyte", "armor": "stone_guardian", "penance": "thorn_martyr"}.get(seal, seal)
 
 
 static func impact_at(step: CardTable.Step) -> float:
@@ -31,7 +36,7 @@ static func impact_at(step: CardTable.Step) -> float:
 		return ARRIVAL_FLIGHT
 	if step.kind != "hit":
 		return 0.22
-	if step.card_id in ["executioner", "stone_guardian"]:
+	if CardTable.mechanic(step.card_id) in ["executioner", "stone_guardian"]:
 		return 0.32
 	if CardTable.flies(step.card_id):
 		return 0.30
@@ -41,21 +46,22 @@ static func impact_at(step: CardTable.Step) -> float:
 static func duration(step: CardTable.Step) -> float:
 	match step.kind:
 		"move":
-			return 0.78 if step.card_id == "stone_guardian" else 0.54
+			return 0.78 if CardTable.has_seal(step.card_id, "stone_guardian") else 0.54
 		"dive", "rise":
 			return 0.48
 		"evolve":
 			return 0.92
 		"arrive":
 			return 0.58
-	if step.card_id in ["executioner", "stone_guardian", "fallen_saint"]:
+	if CardTable.mechanic(step.card_id) in ["executioner", "stone_guardian", "fallen_saint"]:
 		return 0.92
-	if CardTable.flies(step.card_id) or step.card_id == "faceless":
+	if CardTable.flies(step.card_id) or CardTable.has_seal(step.card_id, "faceless"):
 		return 0.84
 	return 0.72
 
 
 static func pitch(id: String) -> float:
+	id = _motion_id(id)
 	match id:
 		"stone_guardian":
 			return 0.62
@@ -71,6 +77,7 @@ static func pitch(id: String) -> float:
 
 
 static func idle(home: Transform3D, id: String, clock: float, phase: float, buried: bool) -> Transform3D:
+	id = _motion_id(id)
 	var pose := home
 	var wave := clock + phase
 	if id == "grave_worm" and buried:
@@ -111,7 +118,7 @@ static func envelope(step: CardTable.Step, time: float) -> float:
 	var impact := impact_at(step)
 	if time < impact:
 		var progress := clampf(time / impact, 0.0, 1.0)
-		if step.card_id == "possessed":
+		if CardTable.has_seal(step.card_id, "possessed"):
 			return progress * progress * progress
 		return smoothstep(0.0, 1.0, progress)
 	return 1.0 - smoothstep(0.0, 1.0, (time - impact) / (duration(step) - impact - 0.08))
@@ -152,6 +159,7 @@ static func above_board(pose: Transform3D) -> Transform3D:
 
 
 static func idle_ceiling(home: Transform3D, id: String) -> float:
+	id = _motion_id(id)
 	if CardTable.flies(id):
 		return home.origin.y + 0.031 + HALF_WIDTH * sin(0.018)
 	if id == "lost_soul":
@@ -174,24 +182,24 @@ static func attacker(home: Transform3D, target: Vector3, step: CardTable.Step, t
 		pose.basis = pose.basis * Basis(Vector3.FORWARD, direction.x * amount * 0.22)
 		if not step.direct:
 			pose.basis = pose.basis * Basis(Vector3.RIGHT, direction.z * amount * 0.10)
-	elif step.card_id == "dead_choir":
+	elif CardTable.has_seal(step.card_id, "dead_choir"):
 		pose.origin.y += sin(time * 29.0) * amount * 0.0015
-	elif step.card_id == "stone_guardian":
+	elif CardTable.has_seal(step.card_id, "stone_guardian"):
 		pose.origin += direction * amount * 0.09
 		pose.basis = pose.basis * Basis(Vector3.RIGHT, direction.z * amount * 0.06)
-	elif step.card_id == "executioner":
+	elif CardTable.has_seal(step.card_id, "executioner"):
 		pose.origin += direction * amount * 0.14
 		pose.origin.y += sin(amount * PI) * 0.055
 		pose.basis = pose.basis * Basis(Vector3.RIGHT, direction.z * amount * 0.32)
-	elif step.card_id == "faceless":
+	elif CardTable.has_seal(step.card_id, "faceless"):
 		pose.origin += direction * amount * 0.15
 	else:
-		pose.origin += direction * amount * (0.15 if step.card_id == "possessed" else 0.11)
+		pose.origin += direction * amount * (0.15 if CardTable.has_seal(step.card_id, "possessed") else 0.11)
 		pose.origin.y += sin(amount * PI) * 0.028
 	if step.retaliation > 0 and time >= impact_at(step):
 		var recoil := sin(PI * clampf((time - impact_at(step)) / 0.28, 0.0, 1.0))
 		pose.origin -= direction * recoil * 0.02
-	if not CardTable.flies(step.card_id) and step.card_id != "dead_choir":
+	if not CardTable.flies(step.card_id) and not CardTable.has_seal(step.card_id, "dead_choir"):
 		pose.origin.y += smoothstep(0.0, 0.08, amount) * (TABLE_Y - BOARD_Y + 0.0016)
 	return above_board(pose)
 
