@@ -52,6 +52,16 @@ func begin_loss(lives: int) -> Vector3:
 	return flame.global_position - Vector3(0, 0.053, 0)
 
 
+func relight_point() -> Vector3:
+	var flame: MeshInstance3D = _candles[0].flame
+	return flame.global_position
+
+
+func extinguish_point(lives: int) -> Vector3:
+	var flame: MeshInstance3D = _candles[clampi(1 - lives, 0, 1)].flame
+	return flame.global_position
+
+
 func fade_loss(weight: float) -> void:
 	if _loss < 0:
 		return
@@ -88,6 +98,15 @@ func last_life_gain() -> float:
 	return (1.0 - left) * right
 
 
+static func light_flicker(clock: float, index: int, group_variation: bool = false) -> float:
+	if index < 0:
+		return 1.0
+	var slow := sin(clock * 0.91 + index * 2.71) * 0.016
+	var fast := sin(clock * 1.73 + index) * 0.008
+	# Life-owned lights historically add the combined variation to the base.
+	return 1.0 + (slow + fast) if group_variation else 1.0 + slow + fast
+
+
 func apply_lights(clock: float, main_lights: Array[OmniLight3D]) -> void:
 	# All three contributions of the left candle belong to that one life,
 	# including the otherwise easily forgotten rear bounce.
@@ -95,10 +114,7 @@ func apply_lights(clock: float, main_lights: Array[OmniLight3D]) -> void:
 		var lights: Array[OmniLight3D] = candle.lights
 		for i in lights.size():
 			var index := main_lights.find(lights[i])
-			var flicker := 1.0
-			if index >= 0:
-				flicker += sin(clock * 0.91 + index * 2.71) * 0.016 \
-						+ sin(clock * 1.73 + index) * 0.008
+			var flicker := light_flicker(clock, index, true)
 			lights[i].light_energy = candle.energies[i] * _light_levels[lights[i]] * flicker
 
 

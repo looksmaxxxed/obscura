@@ -120,6 +120,7 @@ class Traits:
 	var full_cycle := false
 	var guarded := false
 	var ran := false
+	var returned := false
 
 var hand: Array[String] = []
 var lanes: Array[String] = ["", "", "", ""]
@@ -149,18 +150,90 @@ var _boss: bool = false
 var _encounter: int = 0
 var _opening_hand: Array[String] = []
 var _local_cards := false
+var boss_phase: int = 1
+var threat: Dictionary = {}
+var _phase_pending := false
+var _special_pending := false
+var _dead: Array[String] = []
+var _returns := 0
+var _elite := false
+
+
+# The string carries the copy's identity and edits; no mutable global registry.
+static func base_id(id: String) -> String:
+	return id.get_slice("~", 0)
+
+
+static func instance(id: String, token: String) -> String:
+	return "%s~%s~0~0~0~0~0~" % [base_id(id), token]
+
+
+static func _edits(id: String) -> Array:
+	if not id.contains("~"):
+		return [0, 0, 0, 0, 0, ""]
+	var parts := id.split("~", true)
+	return [int(parts[2]), int(parts[3]), int(parts[4]), int(parts[5]), int(parts[6]), parts[7]]
+
+
+static func edit(id: String, attack: int = 0, life: int = 0, discount: int = 0,
+		altar: bool = false, strip: bool = false, extra: String = "") -> String:
+	var parts := id.split("~", true)
+	if parts.size() != 8:
+		return ""
+	var changes := _edits(id)
+	changes[0] += attack
+	changes[1] += life
+	changes[2] += discount
+	changes[3] = maxi(changes[3], int(altar))
+	if strip:
+		changes[4] = 1
+		changes[5] = ""
+	if not extra.is_empty():
+		changes[5] = extra if String(changes[5]).is_empty() else String(changes[5]) + "+" + extra
+	return "%s~%s~%d~%d~%d~%d~%d~%s" % [
+		parts[0], parts[1], changes[0], changes[1], changes[2],
+		changes[3], changes[4], changes[5]]
+
+
+static func modified(id: String) -> bool:
+	return _edits(id) != [0, 0, 0, 0, 0, ""]
+
+
+static func seals(id: String) -> Array[String]:
+	var result: Array[String] = []
+	if id.is_empty():
+		return result
+	var changes := _edits(id)
+	if changes[4] == 0:
+		var native := _native_seal(id)
+		if not _seal_ability(native).is_empty() or native == "lost_soul":
+			result.append(native)
+	for seal in String(changes[5]).split("+", false):
+		result.append(seal)
+	return result
+
+
+static func _native_seal(id: String) -> String:
+	var base := base_id(id)
+	return String(ChapterCards.ENTRIES[base].seal) if ChapterCards.ENTRIES.has(base) else base
 
 
 static func flies(id: String) -> bool:
-	return mechanic(id) in ["ash_moth", "carrion_crow", "fallen_saint", "crypt_imago"]
+	for seal in seals(id):
+		if seal in ["ash_moth", "carrion_crow", "fallen_saint", "crypt_imago"]:
+			return true
+	return false
 
 
 static func mechanic(id: String) -> String:
-	return String(ChapterCards.ENTRIES[id].seal) if ChapterCards.ENTRIES.has(id) else id
+	var all := seals(id)
+	if not all.is_empty():
+		return all[0]
+	return _native_seal(id) if _edits(id)[4] == 0 else ""
 
 
 static func has_seal(id: String, seal: String) -> bool:
-	return mechanic(id) == seal
+	return seal in seals(id) or (_edits(id)[4] == 0 and seal == _native_seal(id))
 
 
 static func is_sacrifice(id: String) -> bool:
@@ -168,6 +241,7 @@ static func is_sacrifice(id: String) -> bool:
 
 
 static func family(id: String) -> String:
+	id = base_id(id)
 	if ChapterCards.ENTRIES.has(id):
 		return String(ChapterCards.ENTRIES[id].family)
 	match id:
@@ -185,7 +259,16 @@ static func family(id: String) -> String:
 
 
 static func ability(id: String) -> String:
-	match mechanic(id):
+	var text: Array[String] = []
+	for seal in seals(id):
+		var description := _seal_ability(seal)
+		if not description.is_empty():
+			text.append(description)
+	return "\n".join(text)
+
+
+static func _seal_ability(seal: String) -> String:
+	match seal:
 		"colony":
 			return "Грибная нить — +1 к силе, пока рядом есть своя карта Грибницы; бонус не складывается."
 		"armor":
@@ -233,6 +316,7 @@ func reset() -> void:
 
 
 func _clear_battle() -> void:
+	_clear_boss()
 	_foe = ""
 	_chapter = 1
 	_boss = false
@@ -257,12 +341,30 @@ func _clear_battle() -> void:
 	result = 0
 	resolving = false
 	needs_draw = false
+	_reset_phase()
+	_souls.resize(5)
+
+
+func _clear_boss(phase: int = 1) -> void:
+	boss_phase = phase
+	threat.clear()
+	_phase_pending = false
+	_special_pending = false
+	_dead.clear()
+	_returns = 0
+	_elite = false
+
+
+func _reset_phase() -> void:
 	_phase = Phase.DIVE_ENEMIES
 	_cursor = 0
 	_leg = 0
+	_clear_pending_hit()
+
+
+func _clear_pending_hit() -> void:
 	_pending_source = -1
 	_pending_target = -1
-	_souls.resize(5)
 
 
 func start_battle(deck: Array[String], foe: String, chapter: int, boss: bool,
@@ -274,10 +376,8 @@ func start_battle(deck: Array[String], foe: String, chapter: int, boss: bool,
 	_foe = foe
 	_chapter = clampi(chapter, 1, 3)
 	_boss = boss
-	_encounter = clampi(encounter, 0, 5)
+	_encounter = clampi(encounter, 0, 7)
 	_local_cards = not legacy_deck
-	for id: String in ChapterCards.FOUNDATIONS[_chapter - 1]:
-		_local_cards = _local_cards and id in deck
 	_main.assign(deck)
 	_main.shuffle()
 	var sacrifice: String = ChapterCards.SACRIFICES[_chapter - 1]
@@ -289,27 +389,30 @@ func start_battle(deck: Array[String], foe: String, chapter: int, boss: bool,
 		_main.erase(reward)
 	else:
 		reward = ""
-	# Keep the four-card foundation; expose a real reward as a fifth card.
-	var foundation: Array = ChapterCards.FOUNDATIONS[_chapter - 1] if _local_cards \
-			else ["possessed", "acolyte", "bell_ringer"]
-	if not _local_cards:
-		for id in _main:
-			if id in ["acolyte", "thorn_martyr"]:
-				foundation[1] = id
-				break
-	for id: String in foundation:
-		if id in _main:
-			hand.append(id)
-			_main.erase(id)
+	var opening_size := 4 + int(not reward.is_empty())
+	# One affordable attacker is guaranteed; the rest is a real shuffled deal.
+	var attacker := ""
+	for id in _main:
+		if cost(id) == 1 and base_attack(id) > 0:
+			attacker = id
+			break
+	if attacker.is_empty() and not reward.is_empty() and cost(reward) == 1 and base_attack(reward) > 0:
+		attacker = reward
+		reward = ""
+	if not attacker.is_empty():
+		hand.append(attacker)
+		_main.erase(attacker)
+	while hand.size() < 4 and not _main.is_empty():
+		hand.append(_main.pop_back())
 	if not reward.is_empty():
 		hand.append(reward)
-	while hand.size() < 4 and not _main.is_empty():
+	while hand.size() < opening_size and not _main.is_empty():
 		hand.append(_main.pop_back())
 	if hand == previous and not _main.is_empty():
 		# Retry changes an actual dealt copy, without fabricating a card.
 		var alternate := ""
 		for id in _main:
-			if id != hand[2] and cost(id) == 1:
+			if id != hand[2]:
 				alternate = id
 				break
 		if not alternate.is_empty():
@@ -319,10 +422,11 @@ func start_battle(deck: Array[String], foe: String, chapter: int, boss: bool,
 			_main.shuffle()
 	_opening_hand.assign(hand)
 	# Keep the early answer to flight available despite later reward dilution.
-	var answer: String = ChapterCards.ANSWERS[_chapter - 1] if _local_cards else "blind_monk"
-	if answer in _main:
-		_main.erase(answer)
-		_main.append(answer)
+	for id in _main:
+		if has_seal(id, "blind_monk") and cost(id) <= 1:
+			_main.erase(id)
+			_main.append(id)
+			break
 	if _boss:
 		var front: String = {"cantor": "mourner", "sexton": "crypt_larva",
 			"warden": "stone_guardian"}[_foe]
@@ -330,6 +434,18 @@ func start_battle(deck: Array[String], foe: String, chapter: int, boss: bool,
 			front = ChapterCards.BOSS_FRONTS[_chapter - 1][_foe]
 		_place(true, (_intent_lane(1) + 2) % LANES, front)
 	_queue_intent()
+
+
+func set_elite() -> void:
+	_elite = true
+	intents.fill("")
+	_queue_intent()
+	# A visible second intention, not a hidden stat multiplier.
+	var id: String = ChapterCards.ELITE_FRONTS[_chapter - 1]
+	for lane in LANES:
+		if intents[lane].is_empty():
+			intents[lane] = id
+			break
 
 
 func _reserve() -> void:
@@ -372,15 +488,15 @@ func draw(deck: int) -> String:
 
 
 func cost(card_id: String) -> int:
-	return _stats(card_id).x
+	return card_stats(card_id).x
 
 
 func base_attack(card_id: String) -> int:
-	return _stats(card_id).y
+	return card_stats(card_id).y
 
 
 func base_health(card_id: String) -> int:
-	return _stats(card_id).z
+	return card_stats(card_id).z
 
 
 func attack_at(enemy: bool, lane: int) -> int:
@@ -439,11 +555,8 @@ func begin_turn_end() -> bool:
 	if not can_ring():
 		return false
 	resolving = true
-	_phase = Phase.DIVE_ENEMIES
-	_cursor = 0
-	_leg = 0
-	_pending_source = -1
-	_pending_target = -1
+	_special_pending = boss_phase == 2 and not threat.is_empty()
+	_reset_phase()
 	for enemy in [false, true]:
 		var row := _row(enemy)
 		for lane in LANES:
@@ -460,6 +573,21 @@ func begin_turn_end() -> bool:
 func next_step() -> Step:
 	if not resolving:
 		return null
+	if _phase_pending:
+		_phase_pending = false
+		boss_phase = 2
+		_phase = Phase.DONE
+		_clear_pending_hit()
+		_announce_threat()
+		var changed := Step.new()
+		changed.kind = "phase"
+		return changed
+	if _special_pending:
+		var special := _boss_action()
+		if special != null:
+			return special
+		_special_pending = false
+		threat.clear()
 	if result != 0:
 		return _finish_turn()
 	while _phase < Phase.DONE:
@@ -498,8 +626,7 @@ func _attack_step(enemy: bool) -> Step:
 	if _pending_source >= 0:
 		var source := _pending_source
 		var target := _pending_target
-		_pending_source = -1
-		_pending_target = -1
+		_clear_pending_hit()
 		if not row[source].is_empty() and attack_at(enemy, source) > 0:
 			return _hit(enemy, source, target)
 	while _cursor < LANES:
@@ -547,7 +674,12 @@ func _hit(enemy: bool, lane: int, target: int) -> Step:
 		if not enemy:
 			player_damage += step.amount
 		if balance >= LIMIT:
-			result = 1
+			if _boss and boss_phase == 1:
+				balance = 0
+				player_damage = 0
+				_phase_pending = true
+			else:
+				result = 1
 		elif balance <= -LIMIT:
 			result = -1
 	else:
@@ -570,6 +702,9 @@ func _damage(enemy: bool, lane: int, amount: int, execute: bool = false,
 	life[lane] = 0 if execute and wounded else maxi(0, life[lane] - amount)
 	if life[lane] > 0:
 		return false
+	if enemy and _boss and _chapter == 2 and _returns < 2 and _dead.size() < 2 \
+			and not _trait(enemy, lane).returned:
+		_dead.append(row[lane])
 	_erase(enemy, lane)
 	_feast(1)
 	return true
@@ -638,12 +773,20 @@ func _grow() -> Step:
 		state.age += 1
 		if state.age >= 2:
 			# Replacement, not a death: fresh 3/2 form without feeding crows.
-			_place(enemy, lane, "crypt_imago")
+			var evolved := "crypt_imago"
+			var original: String = _row(enemy)[lane]
+			if original.contains("~"):
+				evolved = instance("crypt_imago", original.get_slice("~", 1))
+				for seal in seals(original):
+					if seal != "crypt_larva" and not _seal_ability(seal).is_empty():
+						evolved = edit(evolved, 0, 0, 0, false, false, seal)
+			_place(enemy, lane, evolved)
+			_trait(enemy, lane).returned = state.returned
 			var step := Step.new()
 			step.kind = "evolve"
 			step.enemy = enemy
 			step.lane = lane
-			step.card_id = "crypt_imago"
+			step.card_id = evolved
 			return step
 	return null
 
@@ -668,6 +811,8 @@ func _move_unit(enemy: bool, lane: int, target: int) -> Step:
 	row[lane] = ""
 	life[lane] = 0
 	states[lane] = null
+	if not enemy and threat.get("kind") == "sentence" and lane in threat.lanes:
+		threat.clear()
 	var step := Step.new()
 	step.kind = "move"
 	step.enemy = enemy
@@ -687,6 +832,16 @@ func _sacrifice(enemy: bool, offerings: Array[int]) -> void:
 	for lane in LANES:
 		if has_seal(row[lane], "confessor"):
 			life[lane] = mini(base_health(row[lane]), life[lane] + offerings.size())
+	if not enemy:
+		_clear_healed_sentence()
+
+
+func _clear_healed_sentence() -> void:
+	if threat.get("kind") != "sentence":
+		return
+	var target: int = threat.lanes[0]
+	if lanes[target] != threat.card or health[target] >= base_health(lanes[target]):
+		threat.clear()
 
 
 func _feast(deaths: int) -> void:
@@ -706,6 +861,8 @@ func _place(enemy: bool, lane: int, id: String) -> void:
 
 
 func _erase(enemy: bool, lane: int) -> void:
+	if not enemy and threat.get("kind") == "sentence" and lane in threat.lanes:
+		threat.clear()
 	_row(enemy)[lane] = ""
 	_life(enemy)[lane] = 0
 	_states(enemy)[lane] = null
@@ -718,17 +875,112 @@ func _finish_turn() -> Step:
 				state.bell = 0
 				state.full_cycle = false
 	_buried.fill(false)
-	_pending_source = -1
-	_pending_target = -1
+	_clear_pending_hit()
 	resolving = false
 	needs_draw = false
 	if result == 0:
 		turn += 1
 		_queue_intent()
 		needs_draw = remaining(MAIN) + remaining(SOULS) > 0
+		if boss_phase == 2 and threat.is_empty():
+			_announce_threat()
 	var step := Step.new()
 	step.kind = "done"
 	return step
+
+
+func _announce_threat() -> void:
+	if not _boss or boss_phase != 2 or not threat.is_empty():
+		return
+	var targets: Array[int] = []
+	match _chapter:
+		1:
+			var sources: Array[int] = []
+			for lane in LANES:
+				if not enemies[lane].is_empty():
+					sources.append(lane)
+				elif lanes[lane].is_empty() and targets.size() < 2:
+					targets.append(lane)
+			if not targets.is_empty() and not sources.is_empty():
+				targets.resize(mini(targets.size(), sources.size()))
+				sources.resize(targets.size())
+				threat = {"kind": "hunt", "lanes": targets, "sources": sources,
+					"text": "Загон: перед ударами следующего звонка звери займут отмеченные свободные места. Перекрой их своими картами."}
+		2:
+			if _returns >= 2 or _dead.is_empty():
+				return
+			for lane in LANES:
+				if enemies[lane].is_empty():
+					targets.append(lane)
+					break
+			if not targets.is_empty():
+				threat = {"kind": "return", "lanes": targets, "card": _dead[0],
+					"text": "Последний звон: перед ударами вернётся показанный павший с 1 здоровьем. Не больше двух возвратов, вернувшиеся не воскресают снова."}
+		3:
+			for lane in LANES:
+				if not lanes[lane].is_empty() and health[lane] < base_health(lanes[lane]):
+					targets.append(lane)
+					threat = {"kind": "sentence", "lanes": targets, "card": lanes[lane],
+						"text": "Приговор: перед ударами погибнет отмеченная раненая карта. Вылечи её, отдай в жертву или помилуй ценой другого своего существа."}
+					break
+
+
+func pardon(lane: int) -> bool:
+	if not can_ring() or threat.get("kind") != "sentence" or lane < 0 or lane >= LANES \
+			or lane in threat.lanes or lanes[lane].is_empty():
+		return false
+	var target: int = threat.lanes[0]
+	if lanes[target] != threat.card or health[target] >= base_health(lanes[target]):
+		return false
+	var payment: Array[int] = [lane]
+	_sacrifice(false, payment)
+	threat.clear()
+	return true
+
+
+func _boss_action() -> Step:
+	if threat.is_empty():
+		return null
+	var targets: Array = threat.lanes
+	match threat.kind:
+		"hunt":
+			while not targets.is_empty():
+				var target: int = targets.pop_front()
+				var source: int = threat.sources.pop_front()
+				if lanes[target].is_empty() and enemies[target].is_empty() and not enemies[source].is_empty():
+					if targets.is_empty():
+						threat.clear()
+					return _move_unit(true, source, target)
+		"return":
+			var target: int = targets[0]
+			var card: String = threat.card
+			threat.clear()
+			if _returns < 2 and enemies[target].is_empty() and card in _dead:
+				_dead.erase(card)
+				_returns += 1
+				_place(true, target, card)
+				enemy_health[target] = 1
+				_trait(true, target).returned = true
+				var arrival := Step.new()
+				arrival.kind = "arrive"
+				arrival.enemy = true
+				arrival.lane = target
+				arrival.card_id = card
+				return arrival
+		"sentence":
+			var target: int = targets[0]
+			var card: String = threat.card
+			threat.clear()
+			if lanes[target] == card and health[target] < base_health(card):
+				var sentence := Step.new()
+				sentence.kind = "sentence"
+				sentence.lane = target
+				sentence.card_id = card
+				sentence.killed = true
+				_erase(false, target)
+				_feast(1)
+				return sentence
+	return null
 
 
 func _queue_intent() -> void:
@@ -736,6 +988,8 @@ func _queue_intent() -> void:
 	var preferred := (turn - 1) % LANES
 	if not _foe.is_empty() and _local_cards:
 		var plan: Array = (ChapterCards.BOSS_PLANS if _boss else ChapterCards.PLANS)[_chapter - 1][_foe]
+		if _elite:
+			plan = ChapterCards.ELITE_PLANS[_chapter - 1]
 		id = String(plan[turn - 1]) if turn <= plan.size() else _pressure()
 		# Bosses retain the same readable gaps, with a second midgame push.
 		if _boss and turn == 7:
@@ -843,8 +1097,11 @@ func _trait(enemy: bool, lane: int) -> Traits:
 	return states[lane]
 
 
-func _stats(card_id: String) -> Vector3i:
-	return STATS.get(card_id, Vector3i(-1, 0, 0))
+# Components: cost, base attack, base health.
+static func card_stats(card_id: String) -> Vector3i:
+	var stats: Vector3i = STATS.get(base_id(card_id), Vector3i(-1, 0, 0))
+	var changes := _edits(card_id)
+	return Vector3i(stats.x - changes[2], stats.y + changes[0], stats.z + changes[1])
 
 
 func snapshot() -> Dictionary:
@@ -860,13 +1117,16 @@ func snapshot() -> Dictionary:
 		"encounter": _encounter,
 		"opening_hand": _opening_hand.duplicate(),
 		"local_cards": _local_cards,
+		"boss_phase": boss_phase, "threat": threat.duplicate(true),
+		"phase_pending": _phase_pending, "special_pending": _special_pending,
+		"dead": _dead.duplicate(), "returns": _returns, "elite": _elite,
 	}
 	for side in [false, true]:
 		var packed: Array = []
 		for state in _states(side):
 			packed.append(null if state == null else [
 				state.bell, state.feast, state.age, state.full_cycle,
-				state.guarded, state.ran,
+				state.guarded, state.ran, state.returned,
 			])
 		data["enemy_traits" if side else "player_traits"] = packed
 	return data
@@ -874,13 +1134,13 @@ func snapshot() -> Dictionary:
 
 # Validate the entire snapshot before changing the live model.
 func restore_snapshot(data: Dictionary) -> bool:
-	if not _valid_snapshot(data):
+	if not valid_snapshot(data):
 		return false
 	_apply_snapshot(data)
 	return true
 
 
-func _valid_snapshot(data: Dictionary) -> bool:
+static func valid_snapshot(data: Dictionary) -> bool:
 	for key in ["hand", "lanes", "enemies", "intents", "main", "souls", "opening_hand"]:
 		if not valid_cards(data.get(key), key in ["lanes", "enemies", "intents"]):
 			return false
@@ -899,11 +1159,11 @@ func _valid_snapshot(data: Dictionary) -> bool:
 		if not value is bool:
 			return false
 	var ranges := {
-		"turn": [1, 100000], "balance": [-9, 9], "player_damage": [0, 1000000],
+		"turn": [1, 100000], "balance": [-64, 64], "player_damage": [0, 1000000],
 		"result": [-1, 1], "phase": [0, Phase.DONE], "cursor": [0, LANES * 2],
 		"leg": [0, 2], "pending_source": [-1, LANES - 1],
 		"pending_target": [-1, LANES - 1], "chapter": [1, 3],
-		"encounter": [0, 5],
+		"encounter": [0, 7],
 	}
 	for key in ranges:
 		if not valid_int(data.get(key), ranges[key][0], ranges[key][1]):
@@ -912,6 +1172,43 @@ func _valid_snapshot(data: Dictionary) -> bool:
 		return false
 	if data.has("local_cards") and not data.local_cards is bool:
 		return false
+	if data.has("boss_phase"):
+		if not valid_int(data.boss_phase, 1, 2) or not valid_int(data.get("returns"), 0, 2) \
+				or not valid_cards(data.get("dead")) or not data.get("threat") is Dictionary:
+			return false
+		if data.dead.size() > 2:
+			return false
+		for key in ["phase_pending", "special_pending", "elite"]:
+			if not data.get(key) is bool:
+				return false
+		if (data.boss_phase == 2 or data.phase_pending) and not data.boss:
+			return false
+		if data.phase_pending and (data.boss_phase != 1 or not data.resolving \
+				or data.balance != 0 or data.player_damage != 0):
+			return false
+		if data.boss and data.result == 1 and data.boss_phase != 2:
+			return false
+		if not _valid_threat(data.threat, data.chapter):
+			return false
+		if not data.threat.is_empty() and (not data.boss or data.boss_phase != 2):
+			return false
+		if data.special_pending and (not data.resolving or data.boss_phase != 2):
+			return false
+		if not data.boss and (not data.dead.is_empty() or data.returns != 0):
+			return false
+		if data.chapter != 2 and (not data.dead.is_empty() or data.returns != 0):
+			return false
+		for id: String in data.dead:
+			if id.contains("~") or is_sacrifice(id):
+				return false
+		if not data.threat.is_empty():
+			match data.threat.kind:
+				"sentence":
+					if data.lanes[data.threat.lanes[0]] != data.threat.card:
+						return false
+				"return":
+					if data.threat.card not in data.dead or data.returns >= 2:
+						return false
 	if data.player_damage - data.balance < 0 or (data.resolving and data.needs_draw):
 		return false
 	if data.result == 0 and absi(data.balance) >= LIMIT:
@@ -932,15 +1229,15 @@ func _valid_snapshot(data: Dictionary) -> bool:
 	return true
 
 
-func _valid_snapshot_row(row: Array, life: Array, states: Array) -> bool:
+static func _valid_snapshot_row(row: Array, life: Array, states: Array) -> bool:
 	for lane in LANES:
-		if not valid_int(life[lane], 0, 6):
+		if not valid_int(life[lane], 0, 24):
 			return false
 		if row[lane].is_empty():
 			if life[lane] != 0 or states[lane] != null:
 				return false
 			continue
-		if life[lane] < 1 or life[lane] > base_health(row[lane]):
+		if life[lane] < 1 or life[lane] > card_stats(row[lane]).z:
 			return false
 		if not _valid_traits(states[lane]):
 			return false
@@ -948,12 +1245,12 @@ func _valid_snapshot_row(row: Array, life: Array, states: Array) -> bool:
 
 
 static func _valid_traits(state: Variant) -> bool:
-	if not state is Array or state.size() != 6:
+	if not state is Array or state.size() not in [6, 7]:
 		return false
 	if not valid_int(state[0], 0, 2) or not valid_int(state[1], 0, 2) \
 			or not valid_int(state[2], 0, 1):
 		return false
-	for index in range(3, 6):
+	for index in range(3, state.size()):
 		if not state[index] is bool:
 			return false
 	return true
@@ -986,6 +1283,16 @@ func _apply_snapshot(data: Dictionary) -> void:
 	_boss = data.boss
 	_encounter = data.encounter
 	_local_cards = data.get("local_cards", false)
+	_clear_boss(2 if _boss and result == 1 else 1)
+	if data.has("boss_phase"):
+		boss_phase = data.boss_phase
+		threat = data.threat.duplicate(true)
+		_phase_pending = data.phase_pending
+		_special_pending = data.special_pending
+		_dead.assign(data.dead)
+		_returns = data.returns
+		_elite = data.elite
+		_clear_healed_sentence()
 	for side in [false, true]:
 		var packed: Array = data.enemy_traits if side else data.player_traits
 		_apply_traits(packed, _states(side))
@@ -1003,6 +1310,7 @@ static func _apply_traits(packed: Array, states: Array[Traits]) -> void:
 		state.full_cycle = packed[lane][3]
 		state.guarded = packed[lane][4]
 		state.ran = packed[lane][5]
+		state.returned = packed[lane][6] if packed[lane].size() == 7 else false
 		states[lane] = state
 
 
@@ -1010,7 +1318,79 @@ static func valid_cards(value: Variant, empty: bool = false) -> bool:
 	if not value is Array or value.size() > 512:
 		return false
 	for id in value:
-		if not id is String or (not STATS.has(id) and not (empty and id.is_empty())):
+		if not id is String or (not valid_card(id) and not (empty and id.is_empty())):
+			return false
+	return true
+
+
+static func valid_card(id: String) -> bool:
+	if STATS.has(id):
+		return true
+	var parts := id.split("~", true)
+	if parts.size() != 8 or not STATS.has(parts[0]) or parts[1].is_empty() or parts[1].length() > 40:
+		return false
+	if not parts[1].is_valid_identifier():
+		return false
+	for index in range(2, 7):
+		if not parts[index].is_valid_int() or str(int(parts[index])) != parts[index]:
+			return false
+	var changes := _edits(id)
+	if changes[0] < 0 or changes[0] > 9 or changes[1] < -2 or changes[1] > 12 \
+			or changes[2] < 0 or changes[2] > 2 or changes[3] not in [0, 1] or changes[4] not in [0, 1]:
+		return false
+	var stats: Vector3i = STATS[parts[0]]
+	if stats.z + changes[1] < 1 or stats.x - changes[2] < (0 if parts[0] == "crypt_imago" else 1):
+		return false
+	for seal in String(changes[5]).split("+", false):
+		if _seal_ability(seal).is_empty():
+			return false
+	if "+".join(String(changes[5]).split("+", false)) != changes[5]:
+		return false
+	var all := seals(id)
+	if all.size() > 2:
+		return false
+	if all.size() == 2 and not compatible(all[0], all[1]):
+		return false
+	return true
+
+
+static func compatible(first: String, second: String) -> bool:
+	if first == second:
+		return false
+	var flying := ["ash_moth", "crypt_imago", "carrion_crow", "fallen_saint"]
+	if first in flying and second in flying:
+		return false
+	if (first == "crypt_larva" and second in flying) or (second == "crypt_larva" and first in flying):
+		return false
+	for pair in [["grave_worm", "stone_guardian"], ["grave_worm", "blind_monk"],
+			["crypt_larva", "stone_guardian"]]:
+		if first in pair and second in pair:
+			return false
+	return true
+
+
+static func _valid_threat(value: Dictionary, chapter: int) -> bool:
+	if value.is_empty():
+		return true
+	if value.get("kind") != ["hunt", "return", "sentence"][chapter - 1] \
+			or not value.get("text") is String or not value.get("lanes") is Array \
+			or value.lanes.is_empty() or value.lanes.size() > 2:
+		return false
+	var seen: Array[int] = []
+	for lane in value.lanes:
+		if not valid_int(lane, 0, 3) or lane in seen:
+			return false
+		seen.append(lane)
+	if value.kind == "hunt":
+		if not value.get("sources") is Array or value.sources.size() != value.lanes.size():
+			return false
+		seen.clear()
+		for lane in value.sources:
+			if not valid_int(lane, 0, 3) or lane in seen or lane in value.lanes:
+				return false
+			seen.append(lane)
+	else:
+		if value.lanes.size() != 1 or not value.get("card") is String or not valid_card(value.card):
 			return false
 	return true
 

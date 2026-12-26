@@ -111,17 +111,10 @@ static func _sexton(s: Sculpt, home: Vector3) -> void:
 		var seam: Array[Vector3] = []
 		for step in 5:
 			seam.append(home + _hood_point(step / 4.0, edge) + Vector3(0, 0.004, 0.004))
-		s.facet_chain(seam, _widths(seam.size(), 0.0025), M.LEATHER, 5)
+		s.facet_chain(seam, Sculpt.widths(seam.size(), 0.0025), M.LEATHER, 5)
 		for stitch in 8:
 			var t := 0.04 + stitch * 0.105
 			var a := home + _hood_point(t, edge - 0.09) + Vector3(0, 0.005, 0.005)
 			var b := home + _hood_point(t + 0.016, edge + 0.09) + Vector3(0, 0.005, 0.005)
 			s.facet_chain([a, a.lerp(b, 0.5) + Vector3(0, 0.003, 0.003), b],
 					[0.0018, 0.0023, 0.0018], M.BONE, 5)
-
-
-static func _widths(count: int, radius: float) -> Array[float]:
-	var result: Array[float] = []
-	result.resize(count)
-	result.fill(radius)
-	return result

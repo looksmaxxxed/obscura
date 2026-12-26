@@ -31,12 +31,17 @@ const STARTERS := [
 	["wax_penitent", "veil_lector", "hollow_cantor", "thorn_novice", "scourged",
 		"ash_pilgrim", "candle_watch", "scar_confessor", "rack_judge"],
 ]
-const FOUNDATIONS := [
-	["thicket_rat", "bark_owl", "antler_stag"],
-	["grave_digger", "bone_page", "bell_keeper"],
-	["wax_penitent", "veil_lector", "hollow_cantor"],
+const RARES := [
+	["hollow_bear", "mycelial_crown", "shelf_keeper"],
+	["ossuary_marshal", "crypt_headsman", "ossuary_crow"],
+	["altar_seraph", "choir_vessel", "scar_confessor"],
 ]
-const ANSWERS := ["bark_owl", "skull_watch", "candle_watch"]
+const ELITE_FRONTS := ["moss_wolf", "rib_sentinel", "choir_vessel"]
+const ELITE_PLANS := [
+	["cap_widow", "", "bark_owl", "antler_stag", "", "moss_wolf", "bramble_boar", "", "hollow_bear"],
+	["bone_page", "", "marrow_hound", "skull_watch", "", "rib_sentinel", "crypt_headsman", "", "ossuary_marshal"],
+	["veil_lector", "", "thorn_novice", "hollow_cantor", "", "black_deacon", "rack_judge", "", "altar_seraph"],
+]
 const FACTIONS := [
 	["Звери чащи", "Грибница"],
 	["Могильщики", "Костяная стража"],
@@ -96,7 +101,7 @@ const BOSS_PLANS := [
 	{
 		"cantor": ["veil_lector", "candle_watch", "", "hollow_cantor", "black_deacon", "", "choir_vessel", "", "altar_seraph", "veil_lector"],
 		"sexton": ["scourged", "wax_penitent", "", "thorn_novice", "scar_confessor", "", "rack_judge", "", "ash_pilgrim", "wax_penitent"],
-		"warden": ["veil_lector", "candle_watch", "", "rack_judge", "black_deacon", "", "choir_vessel", "", "altar_seraph", "veil_lector"],
+		"warden": ["veil_lector", "thorn_novice", "", "rack_judge", "black_deacon", "", "choir_vessel", "", "altar_seraph", "veil_lector"],
 	},
 ]
 const BOSS_FRONTS := [

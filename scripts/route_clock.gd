@@ -11,40 +11,28 @@ const OPEN_COMMON: Array[Vector3] = [
 const MAP_TAIL: Array[Vector3] = [
 	Vector3(2.725, 2.45, 1),
 ]
-const REWARD_TAIL: Array[Vector3] = [
-	Vector3(2.25, 1.96, 4.0 / 5.0), Vector3(3.55, 3.00, 4.0 / 5.0),
-]
 const MAP_OPEN: Array[Vector3] = OPEN_COMMON + MAP_TAIL
-const REWARD_OPEN: Array[Vector3] = OPEN_COMMON + REWARD_TAIL
 const MAP_CLOSE: Array[Vector3] = [
 	Vector3(0, 0, 6.0 / 7.0), Vector3(0.325, 0.28, 1),
 	Vector3(1.105, 1.06, 1), Vector3(1.23, 1.16, 8.0 / 11.0),
 	Vector3(1.89, 1.64, 8.0 / 11.0), Vector3(2.085, 1.80, 8.0 / 11.0),
 ]
-const REWARD_CLOSE: Array[Vector3] = [
-	Vector3(0, 0, 40.0 / 49.0), Vector3(0.9555, 0.78, 40.0 / 49.0),
-	Vector3(1.1025, 0.90, 1), Vector3(1.6025, 1.40, 1),
-	Vector3(1.7275, 1.50, 8.0 / 11.0), Vector3(2.3875, 1.98, 8.0 / 11.0),
-	Vector3(2.5625, 2.12, 4.0 / 5.0),
-]
 
 
-static func knots(map_mode: bool, closing: bool) -> Array[Vector3]:
-	if closing:
-		return MAP_CLOSE if map_mode else REWARD_CLOSE
-	return MAP_OPEN if map_mode else REWARD_OPEN
+static func knots(closing: bool) -> Array[Vector3]:
+	return MAP_CLOSE if closing else MAP_OPEN
 
 
-static func duration(map_mode: bool, closing: bool) -> float:
-	return knots(map_mode, closing).back().x
+static func duration(closing: bool) -> float:
+	return knots(closing).back().x
 
 
-static func authored(seconds: float, map_mode: bool, closing: bool) -> float:
-	return _sample(seconds, knots(map_mode, closing))
+static func authored(seconds: float, closing: bool) -> float:
+	return _sample(seconds, knots(closing))
 
 
-static func seconds_at(authored_time: float, map_mode: bool, closing: bool) -> float:
-	var clock := knots(map_mode, closing)
+static func seconds_at(authored_time: float, closing: bool) -> float:
+	var clock := knots(closing)
 	var lo := 0.0
 	var hi: float = clock.back().x
 	var wanted := clampf(authored_time, 0.0, clock.back().y)

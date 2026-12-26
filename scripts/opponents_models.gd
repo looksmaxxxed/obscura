@@ -230,7 +230,7 @@ static func _sleeve_repair(s: Sculpt, sleeve: Array[Vector3], radii: Array[float
 			seam.append(a.lerp(b, t))
 			tangents.append((b - a).normalized())
 			fronts.append(frames[span].y.lerp(frames[span + 1].y, t).normalized())
-	s.tube(seam, _widths(seam.size(), 0.003), M.HOOD, 6)
+	s.tube(seam, Sculpt.widths(seam.size(), 0.003), M.HOOD, 6)
 	for stitch in range(1, seam.size() - 1):
 		var p := seam[stitch]
 		var tangent := tangents[stitch]
@@ -239,13 +239,6 @@ static func _sleeve_repair(s: Sculpt, sleeve: Array[Vector3], radii: Array[float
 		var a := p - across * 0.014 - tangent * 0.006
 		var b := p + across * 0.014 + tangent * 0.006
 		s.facet_chain([a, p + front * 0.004, b], [0.0018, 0.0023, 0.0018], M.BONE, 5)
-
-
-static func _widths(count: int, radius: float) -> Array[float]:
-	var result: Array[float] = []
-	result.resize(count)
-	result.fill(radius)
-	return result
 
 
 static func _tokens(parent: Node3D, materials: Array[Material], home: Vector3, cantor: bool) -> Array[Node3D]:

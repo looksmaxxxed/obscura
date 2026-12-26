@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1800" height="952" viewBox="0 0 1800 952">
+  <title>Два обета — терновник и сросшиеся ветви</title>
+  <defs>
+    <pattern id="cut" width="17" height="21" patternUnits="userSpaceOnUse" patternTransform="rotate(-28)">
+      <path d="M2 0v15m0 4v2M8 3v18M14 0v11m0 4v6" fill="none" stroke="#30271c" stroke-width="2.1"/>
+    </pattern>
+    <pattern id="cross" width="29" height="31" patternUnits="userSpaceOnUse">
+      <path d="M-9 30 25-4M3 38 38 3M0 6 24 30" fill="none" stroke="#30271c" stroke-width="2" opacity=".65"/>
+    </pattern>
+    <g id="leaf" stroke="#30271c" stroke-linejoin="round">
+      <path d="M0 0Q-34-8-45-49Q-9-44 0 0Z" fill="#b09b74" stroke-width="5"/>
+      <path d="M0 0-35-39m23 24-19-3m11-7-13-2" fill="none" stroke-width="2.8"/>
+    </g>
+  </defs>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <!-- A single, wounded blackthorn. The two outer boughs remain visible beside a laid card. -->
+    <path d="M85 908Q151 818 126 708T174 488Q211 397 338 339L379 298 402 305
+      Q365 361 302 404L263 478 254 594 210 718 197 835 164 923Z" fill="#897554" stroke="#30271c" stroke-width="8"/>
+    <path d="M85 908Q151 818 126 708T174 488Q211 397 338 339L379 298 402 305
+      Q365 361 302 404L263 478 254 594 210 718 197 835 164 923Z" fill="url(#cut)"/>
+    <path d="M185 659Q300 584 339 488Q358 429 450 402L546 356 635 293 650 302
+      Q599 369 530 406L430 462 403 562 341 651 221 738Z" fill="#b09b74" stroke="#30271c" stroke-width="7"/>
+    <path d="M185 659Q300 584 339 488Q358 429 450 402L546 356 635 293 650 302
+      Q599 369 530 406L430 462 403 562 341 651 221 738Z" fill="url(#cross)"/>
+    <path d="M243 508Q196 412 114 389L90 352 72 355Q92 399 150 429L201 523Z
+      M318 420 309 345 271 304 262 309 288 358 285 451Z
+      M414 467Q541 489 603 580L698 703 727 808 748 920 795 918 784 805 741 677 650 552 545 469 466 438Z"
+      fill="#a28d67" stroke="#30271c" stroke-width="6"/>
+    <path d="M414 467Q541 489 603 580L698 703 727 808 748 920 795 918 784 805 741 677 650 552 545 469 466 438Z"
+      fill="url(#cut)"/>
+    <path d="M105 892Q169 784 159 679T222 476Q251 416 353 351
+      M213 690Q339 576 376 477L525 386M455 454Q610 505 706 704L764 907"
+      fill="none" stroke="#e0cba0" stroke-width="6"/>
+    <path d="m148 775-52-43 43 6m19-82-47-51 49 17m18-111-21-66 37 32
+      m71-89 16-55 14 32m74-56 34-48-2 34m98 31 53-18-26 35
+      m70 24 54-5-26 28m57 55 54 21-39 9m47 70 48 41-42-9m24 93 47 50-42-13"
+      fill="#30271c" stroke="#30271c" stroke-width="4"/>
+    <path d="M154 817 213 855 177 848M183 587l-48-10m155-97 22 33M596 548l-17 42
+      M730 741l-22 34M390 436l-23-27M93 925q41-41 64-25l-5 24m-9-2 65-42"
+      fill="none" stroke="#30271c" stroke-width="3.5"/>
+    <use xlink:href="#leaf" transform="translate(288 394) rotate(24) scale(.8)"/>
+    <use xlink:href="#leaf" transform="translate(535 394) rotate(108) scale(.85)"/>
+    <use xlink:href="#leaf" transform="translate(718 698) rotate(140)"/>
+    <use xlink:href="#leaf" transform="translate(149 693) rotate(-35) scale(.85)"/>
+    <path d="M357 373Q341 387 349 402Q364 416 372 399Q378 386 357 373Z
+      M170 629q-19 20-9 30t21-3q3-11-12-27" fill="#95372a"/>
+    <!-- Hand-cut rubric C; no enclosing plaque or frame. -->
+    <path d="M91 76Q62 44 39 69Q18 99 32 145Q46 178 79 158L91 141
+      M86 75 78 101M40 77Q22 132 48 158M30 170q32 10 54-6"
+      fill="none" stroke="#95372a" stroke-width="8"/>
+    <path d="M22 184Q52 163 88 180T132 170M35 187l-14 15" fill="none" stroke="#95372a" stroke-width="3.5"/>
+    <g transform="translate(900 0)">
+      <!-- Two unlike living branches cross, separate and graft back into one trunk. -->
+      <path d="M130 920 181 831 173 696Q119 568 178 461L264 375 366 319 401 283 414 293
+        Q388 343 314 388L237 478Q207 557 249 653L262 748 235 849 186 930Z"
+        fill="#ac9870" stroke="#30271c" stroke-width="8"/>
+      <path d="M130 920 181 831 173 696Q119 568 178 461L264 375 366 319 401 283 414 293
+        Q388 343 314 388L237 478Q207 557 249 653L262 748 235 849 186 930Z" fill="url(#cut)"/>
+      <path d="M718 928 668 826 693 724Q743 626 712 541L640 446 532 395 480 338 458 291 445 297
+        Q455 376 517 431L599 488 637 558Q651 625 600 694L566 788 598 871 650 927Z"
+        fill="#8f7b58" stroke="#30271c" stroke-width="8"/>
+      <path d="M718 928 668 826 693 724Q743 626 712 541L640 446 532 395 480 338 458 291 445 297
+        Q455 376 517 431L599 488 637 558Q651 625 600 694L566 788 598 871 650 927Z" fill="url(#cut)"/>
+      <path d="M219 806Q285 748 414 718T622 580L642 515 625 491
+        Q600 597 480 645L329 682 214 749Z" fill="#b19b73" stroke="#30271c" stroke-width="7"/>
+      <path d="M219 806Q285 748 414 718T622 580L642 515 625 491
+        Q600 597 480 645L329 682 214 749Z" fill="url(#cross)"/>
+      <path d="M610 834Q568 777 440 758T234 583L204 544 190 553Q215 698 342 760L479 797 585 871Z"
+        fill="#95805a" stroke="#30271c" stroke-width="7"/>
+      <path d="M610 834Q568 777 440 758T234 583L204 544 190 553Q215 698 342 760L479 797 585 871Z" fill="url(#cut)"/>
+      <path d="M161 912Q222 822 211 704T207 486Q247 400 383 332
+        M689 912Q620 826 651 729T676 557Q656 485 541 427
+        M248 773Q381 681 510 683M599 848Q503 779 401 779"
+        fill="none" stroke="#e0cba0" stroke-width="6"/>
+      <path d="M197 509Q133 480 103 421M184 598 112 572 76 510
+        M711 578 794 515 807 452M691 714 787 694 838 644
+        M279 398 218 335 184 309M622 441l78-66 16-54"
+        fill="none" stroke="#30271c" stroke-width="9"/>
+      <use xlink:href="#leaf" transform="translate(108 435) rotate(-15) scale(1.25)"/>
+      <use xlink:href="#leaf" transform="translate(142 480) rotate(24) scale(1.1)"/>
+      <use xlink:href="#leaf" transform="translate(90 537) rotate(-26) scale(1.2)"/>
+      <use xlink:href="#leaf" transform="translate(125 577) rotate(130) scale(1.05)"/>
+      <use xlink:href="#leaf" transform="translate(209 333) rotate(15) scale(1.1)"/>
+      <use xlink:href="#leaf" transform="translate(807 490) rotate(112) scale(1.3)"/>
+      <use xlink:href="#leaf" transform="translate(769 538) rotate(158) scale(1.1)"/>
+      <use xlink:href="#leaf" transform="translate(812 681) rotate(115) scale(1.25)"/>
+      <use xlink:href="#leaf" transform="translate(739 700) rotate(168) scale(1.1)"/>
+      <use xlink:href="#leaf" transform="translate(703 376) rotate(106) scale(1.1)"/>
+      <path d="M176 918q-26-10-49 14m75-11 38 9m424-7 58 13m-43-11-30-29
+        M248 713l-21 25M619 680l29 28M273 409l12 24" fill="none" stroke="#30271c" stroke-width="4"/>
+      <!-- Rubric Ж, written with a divided quill. -->
+      <path d="M58 62v111M21 71q25-9 38 43Q72 74 94 64M59 114Q39 132 23 169
+        M60 114q26 16 34 52M50 60l17-4M48 174l22-5"
+        fill="none" stroke="#95372a" stroke-width="7"/>
+      <path d="M22 185q54-28 91-6t32-9" fill="none" stroke="#95372a" stroke-width="3.5"/>
+    </g>
+  </g>
+</svg>

@@ -115,6 +115,10 @@ func set_chapter(value: int) -> void:
 func set_collection(run: RunState, battle: CardTable = null) -> void:
 	var carried: Array[String] = run.deck.duplicate()
 	carried.append_array(run.offers)
+	# The codex describes the species; individual upgrades belong on the
+	# physical card and in inspection, never in the global bestiary entry.
+	for index in carried.size():
+		carried[index] = CardTable.base_id(carried[index])
 	# Pre-23.12 v2 battles can still hold their original soul without being v1 decks.
 	if run.stage == RunState.Stage.BATTLE and battle != null:
 		for row: Array in [battle.hand, battle.lanes, battle._souls, battle._opening_hand]:

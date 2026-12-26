@@ -163,7 +163,7 @@ static func _body_details(anchor: Node3D, surface: ContactSurface, mats: Array[M
 		var rim: Array[Vector3] = []
 		for corner in [Vector2(-1, -1), Vector2(1, -1), Vector2(1, 1), Vector2(-1, 1), Vector2(-1, -1)]:
 			rim.append(cage + Vector3(corner.x * 0.053, height, corner.y * 0.034))
-		s.tube(rim, _widths(rim.size(), 0.0038), M.BRASS, 6, 1.0, 0.0, false)
+		s.tube(rim, Sculpt.widths(rim.size(), 0.0038), M.BRASS, 6, 1.0, 0.0, false)
 	for x: float in [-0.053, 0.053]:
 		for z: float in [-0.034, 0.034]:
 			s.tube([cage + Vector3(x, -0.105, z), cage + Vector3(x, 0.091, z), crown],
@@ -259,7 +259,7 @@ static func _chain(s: Sculpt, points: Array[Vector3]) -> void:
 			for step in 9:
 				var angle := TAU * float(step) / 8.0
 				loop.append(center + along * cos(angle) * 0.009 + short_axis * sin(angle) * 0.0045)
-			s.tube(loop, _widths(loop.size(), 0.0018), M.BRASS, 4, 1.0, 0.0, false)
+			s.tube(loop, Sculpt.widths(loop.size(), 0.0018), M.BRASS, 4, 1.0, 0.0, false)
 			link += 1
 			next_link = float(link) * pitch
 		distance += length
@@ -344,7 +344,7 @@ static func _cuff_details(anchor: Node3D, surface: ContactSurface, mats: Array[M
 	for side: float in [-1, 1]:
 		var hem := surface.line([Vector2(side * 0.63, 0.95), Vector2(side * 0.60, 0.90),
 				Vector2(side * 0.55, 0.86)], 0.005)
-		s.tube(hem, _widths(hem.size(), 0.0027), M.LEATHER, 8)
+		s.tube(hem, Sculpt.widths(hem.size(), 0.0027), M.LEATHER, 8)
 		for stitch in range(1, hem.size() - 1, 2):
 			var at := hem[stitch]
 			s.tube([at + Vector3(-0.005, -0.004, 0), at + Vector3(0.005, 0.004, 0)],
@@ -354,20 +354,13 @@ static func _cuff_details(anchor: Node3D, surface: ContactSurface, mats: Array[M
 	s.finish(anchor, "SleeveLacingAttachedToActualSleeves")
 
 
-static func _widths(count: int, radius: float) -> Array[float]:
-	var result: Array[float] = []
-	result.resize(count)
-	result.fill(radius)
-	return result
-
-
 static func _contact_strokes(s: Sculpt, points: Array[Vector3], radius: float, material: int) -> void:
 	var run: Array[Vector3] = []
 	for point in points:
 		if not run.is_empty() and run[-1].distance_to(point) > 0.045:
 			if run.size() > 1:
-				s.tube(run, _widths(run.size(), radius), material, 8)
+				s.tube(run, Sculpt.widths(run.size(), radius), material, 8)
 			run.clear()
 		run.append(point)
 	if run.size() > 1:
-		s.tube(run, _widths(run.size(), radius), material, 8)
+		s.tube(run, Sculpt.widths(run.size(), radius), material, 8)

@@ -13,6 +13,13 @@ func _init(materials: Array, origin: Vector3) -> void:
 	_surfaces.resize(materials.size())
 
 
+static func widths(count: int, radius: float) -> Array[float]:
+	var result: Array[float] = []
+	result.resize(count)
+	result.fill(radius)
+	return result
+
+
 func triangle(a: Vector3, b: Vector3, c: Vector3, material: int, smooth := true) -> void:
 	var surface := _surfaces[material]
 	if surface == null:

@@ -6,6 +6,8 @@ const CardTable := preload("res://scripts/card_table.gd")
 const PARCHMENT := preload("res://shaders/parchment.gdshader")
 const CardMotion := preload("res://scripts/card_motion.gd")
 const CardDeath := preload("res://scripts/card_death.gd")
+const CardFace := preload("res://scripts/card_face.gd")
+const BattleSigns := preload("res://scripts/battle_signs.gd")
 const BURROW_SHADER := preload("res://shaders/worm_burrow.gdshader")
 const SIZE := Vector2(CardMotion.HALF_WIDTH * 2.0, CardMotion.HALF_LENGTH * 2.0)
 const GOLD := Color("#d6b568")
@@ -35,23 +37,7 @@ const FAN_OPEN := 0.45
 const FAN_FRONT := 0.90
 const FAN_RATE := 20.0
 const FAN_PARKED := 0.713
-const HEALTH_PLATES := [
-	preload("res://assets/cards/lost_soul.svg"),
-	preload("res://assets/cards/executioner.svg"),
-	preload("res://assets/cards/acolyte.svg"),
-	preload("res://assets/cards/faceless.svg"),
-	preload("res://assets/cards/dead_choir.svg"),
-	preload("res://assets/cards/stone_guardian.svg"),
-]
-const ATTACK_PLATES := [
-	preload("res://assets/cards/lost_soul.svg"),
-	preload("res://assets/cards/acolyte.svg"),
-	preload("res://assets/cards/possessed.svg"),
-	preload("res://assets/cards/executioner.svg"),
-	preload("res://assets/cards/faceless.svg"),
-]
-
-enum Target { NONE, HAND, LANE, DECK, BELL, ENEMY, INTENT, BOOK }
+enum Target { NONE, HAND, LANE, DECK, BELL, ENEMY, INTENT, BOOK, PARDON, THREAT }
 
 class Flight:
 	var start: Transform3D
@@ -84,6 +70,8 @@ var hand_homes: Array[Transform3D] = []
 var hand_targets: Array[Area3D] = []
 var hand_rest: Array[Transform3D] = []
 var hand_focus: Array[Vector2] = []
+var _hand_openings: Array[float] = []
+var _hand_right_gaps: Array[float] = []
 var _inspection: InspectionTransit
 var lane_cards: Array[MeshInstance3D] = []
 var lane_homes: Array[Transform3D] = []
@@ -116,9 +104,51 @@ var burrows: Dictionary[MeshInstance3D, MeshInstance3D] = {}
 var burrow_mesh: PlaneMesh
 var choir_ghost: MeshInstance3D
 var hit_poses: Array[Transform3D] = []
+var battle_signs: BattleSigns
+var _threat_card: MeshInstance3D
+var _threat_target: Area3D
+var _threat_home := Transform3D.IDENTITY
 
 
 func reset(model: CardTable) -> void:
+	_reset_state(model)
+	face_mesh = PlaneMesh.new()
+	face_mesh.size = SIZE
+	burrow_mesh = PlaneMesh.new()
+	burrow_mesh.size = SIZE
+	burrow_mesh.subdivide_width = 24
+	burrow_mesh.subdivide_depth = 32
+	edge_mesh = BoxMesh.new()
+	edge_mesh.size = Vector3(SIZE.x, 0.0025, SIZE.y)
+	edge_material = StandardMaterial3D.new()
+	edge_material.albedo_color = CHAPTER_EDGES[clampi(chapter, 1, 3) - 1]
+	edge_material.roughness = 0.94
+	_prepare_lanes()
+	_prepare_decks()
+	for card_id in table.hand:
+		_add_hand_card(card_id)
+	_reflow_hand()
+	for i in hand_cards.size():
+		hand_cards[i].transform = hand_homes[i]
+	choir_ghost = MeshInstance3D.new()
+	choir_ghost.name = "ChoirInk"
+	choir_ghost.mesh = face_mesh
+	choir_ghost.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var ghost_material := ShaderMaterial.new()
+	ghost_material.shader = CardMotion.ghost_shader()
+	choir_ghost.material_override = ghost_material
+	choir_ghost.visible = false
+	add_child(choir_ghost)
+	battle_signs = BattleSigns.new()
+	battle_signs.name = "BossThreatSigns"
+	add_child(battle_signs)
+	battle_signs.setup(Target.PARDON, table)
+	battle_signs.present(table, false, 0.0)
+	_sync_threat_card()
+	sync_opposition()
+
+
+func _reset_state(model: CardTable) -> void:
 	finish_placement()
 	_placement_clock = -1.0
 	for child in get_children():
@@ -158,20 +188,15 @@ func reset(model: CardTable) -> void:
 	buried.assign([table.is_buried(false), table.is_buried(true)])
 	shadows.clear()
 	burrows.clear()
-	shadow_texture = _make_shadow_texture()
+	if shadow_texture == null:
+		shadow_texture = _make_shadow_texture()
 	choir_ghost = null
+	_threat_card = null
+	_threat_target = null
 	hit_poses.clear()
-	face_mesh = PlaneMesh.new()
-	face_mesh.size = SIZE
-	burrow_mesh = PlaneMesh.new()
-	burrow_mesh.size = SIZE
-	burrow_mesh.subdivide_width = 24
-	burrow_mesh.subdivide_depth = 32
-	edge_mesh = BoxMesh.new()
-	edge_mesh.size = Vector3(SIZE.x, 0.0025, SIZE.y)
-	edge_material = StandardMaterial3D.new()
-	edge_material.albedo_color = CHAPTER_EDGES[clampi(chapter, 1, 3) - 1]
-	edge_material.roughness = 0.94
+
+
+func _prepare_lanes() -> void:
 	for lane in CardTable.LANES:
 		var home := Transform3D(Basis.IDENTITY, Vector3((lane - 1.5) * 0.26, 0.779, 0.18))
 		lane_homes.append(home)
@@ -189,6 +214,9 @@ func reset(model: CardTable) -> void:
 		intent_homes.append(intent_home)
 		enemy_targets.append(_target("CardTarget_Enemy_%d" % lane, enemy_home, Target.ENEMY, lane))
 		intent_targets.append(_target("CardTarget_Intent_%d" % lane, intent_home, Target.INTENT, lane))
+
+
+func _prepare_decks() -> void:
 	for deck in [CardTable.MAIN, CardTable.SOULS]:
 		var stack := Node3D.new()
 		stack.name = "DeckEdges_%d" % deck
@@ -200,21 +228,6 @@ func reset(model: CardTable) -> void:
 		deck_targets.append(_target("CardTarget_Deck_%d" % deck,
 				Transform3D(Basis.IDENTITY, _deck_position(deck)), Target.DECK, deck))
 	_refresh_decks()
-	for card_id in table.hand:
-		_add_hand_card(card_id)
-	_reflow_hand()
-	for i in hand_cards.size():
-		hand_cards[i].transform = hand_homes[i]
-	choir_ghost = MeshInstance3D.new()
-	choir_ghost.name = "ChoirInk"
-	choir_ghost.mesh = face_mesh
-	choir_ghost.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var ghost_material := ShaderMaterial.new()
-	ghost_material.shader = CardMotion.ghost_shader()
-	choir_ghost.material_override = ghost_material
-	choir_ghost.visible = false
-	add_child(choir_ghost)
-	sync_opposition()
 
 
 func begin_placement(camera: Camera3D, collecting: bool = false,
@@ -225,7 +238,7 @@ func begin_placement(camera: Camera3D, collecting: bool = false,
 	for group: Array in [deck_cards, deck_edges]:
 		for node: Node3D in group:
 			_placement_homes[node] = node.transform
-	for group: Array in [hand_cards, lane_cards, enemy_cards, intent_cards]:
+	for group: Array in [hand_cards, lane_cards, enemy_cards, intent_cards, [_threat_card]]:
 		for node: Node3D in group:
 			if is_instance_valid(node):
 				_placement_cards.append(node)
@@ -434,8 +447,42 @@ func played(hand_index: int, lane: int, offerings: Array[int]) -> void:
 	refresh_stats()
 
 
+func pardoned(lane: int) -> void:
+	var card := lane_cards[lane]
+	lane_cards[lane] = null
+	if card != null:
+		_retire(card, true)
+	refresh_stats()
+
+
+func inspection_rule(kind: int, index: int) -> String:
+	var targets: Array = table.threat.get("lanes", [])
+	var sources: Array = table.threat.get("sources", [])
+	var related := false
+	match table.threat.get("kind", ""):
+		"sentence":
+			related = kind == Target.LANE and index in targets and table.lanes[index] == table.threat.get("card", "")
+		"return":
+			related = kind == Target.THREAT and index in targets
+		"hunt":
+			related = (kind == Target.ENEMY and index in sources) or (kind == Target.LANE and index in targets)
+	return String(table.threat.get("text", "")) if related else ""
+
+
+func phase_reset() -> void:
+	battle_signs.phase_reset()
+
+
+func inspection_description(kind: int, index: int) -> String:
+	var id := inspected_id(kind, index)
+	return CardTable.ability(id) if not id.is_empty() else ""
+
+
 func animate(delta: float, selected: int, offerings: Array[int], hover_kind: int,
-		hover_index: int, inspect_kind: int, inspect_index: int, camera: Camera3D) -> void:
+		hover_index: int, inspect_kind: int, inspect_index: int, camera: Camera3D,
+		pardoning: bool = false) -> void:
+	battle_signs.present(table, pardoning, delta)
+	_sync_threat_card()
 	var inspected := _inspection_mesh(inspect_kind, inspect_index)
 	if inspected != null and (_inspection == null or _inspection.card != inspected):
 		_inspection = InspectionTransit.new()
@@ -464,9 +511,12 @@ func animate(delta: float, selected: int, offerings: Array[int], hover_kind: int
 				attention = 0.15
 		_mark(hand_cards[i], attention, GOLD, rim_weight)
 		_animate_engraving(hand_cards[i], delta)
-	_animate_player_lanes(delta, selected, offerings, hover_kind, hover_index, rim_weight)
+	_animate_player_lanes(delta, selected, offerings, hover_kind, hover_index, rim_weight, pardoning)
 	_animate_decks(delta, hover_kind, hover_index, rim_weight)
 	_animate_opposition(delta, hover_kind, hover_index, rim_weight)
+	if _threat_card != null:
+		_animate_board(_threat_card, _threat_home, delta, true, true)
+		_mark(_threat_card, 0.65 if hover_kind == Target.THREAT else 0.2, GOLD, rim_weight)
 	if not retiring.is_empty():
 		for key in retiring.keys():
 			var card: MeshInstance3D = key
@@ -477,7 +527,7 @@ func animate(delta: float, selected: int, offerings: Array[int], hover_kind: int
 
 
 func _animate_player_lanes(delta: float, selected: int, offerings: Array[int],
-		hover_kind: int, hover_index: int, rim_weight: float) -> void:
+		hover_kind: int, hover_index: int, rim_weight: float, pardoning: bool) -> void:
 	for lane in CardTable.LANES:
 		var legal := selected >= 0 and table.can_play(selected, lane, offerings)
 		var card := lane_cards[lane]
@@ -487,6 +537,12 @@ func _animate_player_lanes(delta: float, selected: int, offerings: Array[int],
 				and selected >= 0 and offerings.size() < table.cost(table.hand[selected])
 		var color := BLOOD if offered or preview else (GOLD if hovered else LEGAL)
 		var frame_attention := 1.0 if offered or legal else 0.0
+		if lane in table.threat.get("lanes", []) and table.threat.get("kind") in ["hunt", "sentence"]:
+			color = BLOOD if table.threat.kind == "sentence" else LEGAL
+			frame_attention = maxf(frame_attention, 0.55)
+		elif pardoning and card != null:
+			color = GOLD
+			frame_attention = 0.85 if hovered else 0.4
 		if hovered and not offered:
 			frame_attention = 0.55 if preview else 0.8
 		_mark_frame(lane, frame_attention, color, rim_weight)
@@ -523,7 +579,9 @@ func _animate_opposition(delta: float, hover_kind: int, hover_index: int, rim_we
 			var home: Transform3D = enemy_homes[lane] if kind == Target.ENEMY else intent_homes[lane]
 			_animate_board(card, home, delta, true, kind == Target.INTENT)
 			var hovered: bool = hover_kind == kind and hover_index == lane
-			_mark(card, 0.8 if hovered else (0.12 if kind == Target.INTENT else 0.0),
+			var threatened: bool = kind == Target.ENEMY and table.threat.get("kind") in ["hunt", "return"] \
+					and (lane in table.threat.get("lanes", []) or lane in table.threat.get("sources", []))
+			_mark(card, 0.8 if hovered else (0.55 if threatened else (0.12 if kind == Target.INTENT else 0.0)),
 					GOLD if hovered else LEGAL, rim_weight)
 
 
@@ -531,8 +589,6 @@ func _animate_hand(delta: float, focus: int, strength: float) -> void:
 	var count := hand_cards.size()
 	var tilt := Basis(Vector3.RIGHT, 0.47)
 	var rest_weight := 1.0 - exp(-13.0 * delta)
-	var opens: Array[float] = []
-	var right_gaps: Array[float] = []
 	var total_open := 0.0
 	var total_right := 0.0
 	for i in count:
@@ -540,21 +596,22 @@ func _animate_hand(delta: float, focus: int, strength: float) -> void:
 		var target := strength if i == focus else 0.0
 		hand_focus[i] = _two_pole(hand_focus[i], target, delta)
 		var opening := smoothstep(0.0, FAN_OPEN, hand_focus[i].y)
-		opens.append(opening)
+		_hand_openings[i] = opening
 		total_open += opening
 	for i in count:
 		var gap := 0.0
 		if i + 1 < count:
 			var spacing := (tilt.transposed() * (hand_rest[i + 1].origin - hand_rest[i].origin)).x
 			gap = maxf(0.0, FAN_GAP - spacing)
-		right_gaps.append(gap)
-		total_right += gap * opens[i]
+		_hand_right_gaps[i] = gap
+		total_right += gap * _hand_openings[i]
 	var prefix_open := 0.0
 	var prefix_right := 0.0
 	for i in count:
 		var progress := clampf(hand_focus[i].y, 0.0, 1.0)
 		var lift := smoothstep(FAN_OPEN, FAN_FRONT, progress)
-		var shift := prefix_right - 0.018 * (total_open - prefix_open - opens[i]) - total_right * 0.2
+		var opening := _hand_openings[i]
+		var shift := prefix_right - 0.018 * (total_open - prefix_open - opening) - total_right * 0.2
 		var home := hand_rest[i]
 		# Depth only changes after the right gap is wider than both rotated cards.
 		# The same curve restores the layer before its gap is allowed to close.
@@ -569,11 +626,13 @@ func _animate_hand(delta: float, focus: int, strength: float) -> void:
 		else:
 			# Do not lerp this pose again: gaps and depth share one geometric phase.
 			card.transform = home
-		prefix_open += opens[i]
-		prefix_right += right_gaps[i] * opens[i]
+		prefix_open += opening
+		prefix_right += _hand_right_gaps[i] * opening
 
 
 func _inspection_mesh(kind: int, index: int) -> MeshInstance3D:
+	if kind == Target.THREAT:
+		return _threat_card
 	var cards: Array[MeshInstance3D]
 	match kind:
 		Target.HAND:
@@ -633,6 +692,8 @@ func sync_opposition(animate_entries: bool = false) -> void:
 				if animate_entries:
 					card.position.z -= 0.16
 					_fly(card, 0.04)
+			elif String(card.get_meta("card_id")) != ids[lane]:
+				_set_identity(card, ids[lane])
 			targets[lane].collision_layer = 0 if ids[lane].is_empty() else 2
 	refresh_stats()
 
@@ -657,12 +718,28 @@ func begin_step(step: CardTable.Step) -> void:
 					(striker.material_override as ShaderMaterial).get_shader_parameter("illustration"))
 	elif step.kind == "arrive":
 		var card := intent_cards[step.lane]
-		intent_cards[step.lane] = null
+		var from_intent := card != null and table.intents[step.lane].is_empty()
+		if not from_intent:
+			# The Last Bell returns a casualty directly, without stealing the
+			# normal next-turn intent or inventing a second model-side arrival.
+			if _threat_card != null:
+				card = _threat_card
+				_threat_card = null
+				remove_child(_threat_target)
+				_threat_target.queue_free()
+				_threat_target = null
+			else:
+				card = _card(step.card_id)
+				card.transform = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * 0.48),
+						Vector3((step.lane - 1.5) * 0.26, 0.786, -0.705))
+			_ensure_shadow(card)
+		else:
+			intent_cards[step.lane] = null
 		enemy_cards[step.lane] = card
-		intent_targets[step.lane].collision_layer = 0
+		intent_targets[step.lane].collision_layer = 2 if intent_cards[step.lane] != null else 0
 		enemy_targets[step.lane].collision_layer = 2
 		(card.material_override as ShaderMaterial).set_shader_parameter("readiness", 1.0)
-		_fly(card, 0.06, CardMotion.ARRIVAL_FLIGHT)
+		_fly(card, 0.06, CardMotion.ARRIVAL_FLIGHT, 0.87 if not from_intent else 0.0)
 		refresh_stats()
 	elif step.kind == "move":
 		var row := enemy_cards if step.enemy else lane_cards
@@ -675,16 +752,48 @@ func begin_step(step: CardTable.Step) -> void:
 			enemy_targets[step.target_lane].collision_layer = 2
 		_fly(card, 0.006 if CardTable.has_seal(step.card_id, "stone_guardian") else 0.055,
 				CardMotion.duration(step), maxf(CardMotion.TABLE_Y,
-				_move_clearance(step) if CardTable.has_seal(step.card_id, "stone_guardian") else 0.0))
+				_move_clearance(step)))
 	elif step.kind in ["dive", "rise"]:
 		buried[1 if step.enemy else 0] = step.kind == "dive"
 	elif step.kind == "evolve":
 		striker = enemy_cards[step.lane] if step.enemy else lane_cards[step.lane]
+	elif step.kind == "sentence":
+		struck = lane_cards[step.lane]
 	elif step.kind == "done":
 		buried.assign([false, false])
 
 
+func _sync_threat_card() -> void:
+	var id: String = table.threat.get("card", "") if table.threat.get("kind", "") == "return" else ""
+	if _threat_card != null and String(_threat_card.get_meta("card_id")) == id:
+		return
+	if _threat_card != null:
+		_dispose_card(_threat_card)
+		_threat_card = null
+		remove_child(_threat_target)
+		_threat_target.queue_free()
+		_threat_target = null
+	if id.is_empty():
+		return
+	var lane: int = table.threat.lanes[0]
+	# Keep the promised casualty beside the queue: a normal intent can stand
+	# on its announced lane without covering the card or intercepting its ray.
+	_threat_home = Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * 0.48),
+			Vector3(0.65, 0.786, -0.49))
+	_threat_card = _card(id)
+	_threat_card.name = "LastBellPromisedCasualty"
+	_threat_card.transform = _threat_home
+	_set_stats(_threat_card, id, 1, table.base_attack(id))
+	_threat_target = _target("CardTarget_LastBell", _threat_home, Target.THREAT, lane)
+
+
 func impact_step(step: CardTable.Step) -> void:
+	if step.kind == "sentence":
+		lane_cards[step.lane] = null
+		if is_instance_valid(struck):
+			_retire(struck)
+		refresh_stats()
+		return
 	if step.kind == "evolve":
 		_set_identity(striker, step.card_id)
 		refresh_stats()
@@ -741,35 +850,38 @@ func _set_stats(card: MeshInstance3D, id: String, health: int, attack: int) -> v
 		return
 	card.set_meta("shown_stats", stats)
 	var material := card.material_override as ShaderMaterial
-	var changed := health != table.base_health(id) and health >= 1 and health <= HEALTH_PLATES.size()
-	material.set_shader_parameter("replace_health", changed)
-	if changed:
-		material.set_shader_parameter("health_plate", HEALTH_PLATES[health - 1])
-	material.set_shader_parameter("wounded", 1.0 if health < table.base_health(id) else 0.0)
-	material.set_shader_parameter("attack_shift", float(attack - table.base_attack(id)))
-	var changed_attack := attack != table.base_attack(id) and attack >= 0 and attack < ATTACK_PLATES.size()
-	material.set_shader_parameter("replace_attack", changed_attack)
-	if changed_attack:
-		material.set_shader_parameter("attack_plate", ATTACK_PLATES[attack])
+	var base_health := table.base_health(id)
+	var base_attack := table.base_attack(id)
+	var changed_health := health != base_health
+	var changed_attack := attack != base_attack
+	material.set_shader_parameter("use_health_digit", changed_health)
+	material.set_shader_parameter("use_attack_digit", changed_attack)
+	if changed_health and previous.y != health:
+		material.set_shader_parameter("health_digit", CardFace.stat_plate(health))
+	if changed_attack and previous.x != attack:
+		material.set_shader_parameter("attack_digit", CardFace.stat_plate(attack))
+	material.set_shader_parameter("wounded", 1.0 if health < base_health else 0.0)
+	material.set_shader_parameter("attack_shift", float(attack - base_attack))
 	if previous.y >= 0 and health > previous.y:
 		material.set_shader_parameter("healing", 1.0)
 	if CardTable.has_seal(id, "carrion_crow") and previous.x >= 0 and attack > previous.x:
 		material.set_shader_parameter("feeding", 1.0)
-	card.set_meta("chalice_target", float(health) / maxf(1.0, table.base_health(id)))
-	material.set_shader_parameter("ritual", 1.0 if CardTable.has_seal(id, "bell_ringer") and attack > table.base_attack(id) else 0.0)
+	card.set_meta("chalice_target", float(health) / maxf(1.0, base_health))
+	material.set_shader_parameter("ritual", 1.0 if CardTable.has_seal(id, "bell_ringer") and attack > base_attack else 0.0)
 
 
 func _set_identity(card: MeshInstance3D, id: String) -> void:
 	card.set_meta("card_id", id)
 	card.set_meta("shown_stats", Vector2i(-1, -1))
 	var material := card.material_override as ShaderMaterial
-	material.set_shader_parameter("illustration", load("res://assets/cards/%s.svg" % id))
+	material.set_shader_parameter("illustration", CardFace.texture(id))
 	material.set_shader_parameter("life_kind", CardMotion.kind(id))
 	material.set_shader_parameter("life_phase", float(card.get_instance_id() % 97) * 0.157)
 	for parameter in ["life_clock", "action", "healing", "feeding", "ritual", "cocoon", "attack_shift"]:
 		material.set_shader_parameter(parameter, 0.0)
 	material.set_shader_parameter("chalice", 1.0)
 	card.set_meta("chalice_target", 1.0)
+	_set_stats(card, id, table.base_health(id), table.base_attack(id))
 
 
 func _animate_engraving(card: MeshInstance3D, delta: float) -> void:
@@ -963,7 +1075,7 @@ func _inspection_ceiling(axis: Vector3, owner: MeshInstance3D) -> float:
 		var top := axis.dot(CardMotion.center(home)) + CardMotion.support(home, axis)
 		top += 0.12 * absf(axis.dot(tilt.y)) + 0.020 * absf(axis.dot(tilt.z))
 		ceiling = maxf(ceiling, top)
-	for group in [lane_cards, enemy_cards, intent_cards]:
+	for group in [lane_cards, enemy_cards, intent_cards, [_threat_card]]:
 		for other: MeshInstance3D in group:
 			if other == null or other == owner or not other.visible:
 				continue
@@ -1049,6 +1161,7 @@ func _ensure_shadow(card: MeshInstance3D) -> void:
 
 
 func _animate_shadows(delta: float) -> void:
+	var weight := 1.0 - exp(-delta * 16.0)
 	for key in shadows:
 		var card: MeshInstance3D = key
 		var shadow: Decal = shadows[card]
@@ -1064,7 +1177,7 @@ func _animate_shadows(delta: float) -> void:
 		if retiring.has(card):
 			color.a = amount * retiring[card].shadow_weight()
 		else:
-			color.a = lerpf(color.a, amount, 1.0 - exp(-delta * 16.0))
+			color.a = lerpf(color.a, amount, weight)
 		shadow.modulate = color
 
 
@@ -1093,6 +1206,8 @@ func _add_hand_card(card_id: String) -> MeshInstance3D:
 func _reflow_hand() -> void:
 	hand_homes.clear()
 	var count := hand_cards.size()
+	_hand_openings.resize(count)
+	_hand_right_gaps.resize(count)
 	var spacing := minf(0.135, 0.62 / maxf(1.0, count - 1.0))
 	var tilt := Basis(Vector3.RIGHT, 0.47)
 	for i in count:
@@ -1166,7 +1281,7 @@ func _face(node_name: String, illustration: String, card_back: bool = false) -> 
 
 
 func _card(card_id: String) -> MeshInstance3D:
-	var card := _face("Card_" + card_id, card_id)
+	var card := _face("Card_" + CardTable.base_id(card_id), CardTable.base_id(card_id))
 	if CardTable.has_seal(card_id, "grave_worm"):
 		card.mesh = burrow_mesh
 		card.custom_aabb = AABB(Vector3(-0.1, 0, -0.145), Vector3(0.2, 0.04, 0.29))

@@ -5,17 +5,16 @@ var _size := Vector2.ZERO
 var _shafts: Array[Node3D] = []
 
 
-func setup(size: Vector2, reward: bool, layer: int) -> void:
+func setup(size: Vector2, layer: int) -> void:
 	_size = size
 	var material := StandardMaterial3D.new()
 	material.vertex_color_use_as_albedo = true
 	material.roughness = 0.85
-	material.metallic = 0.12 if reward else 0.0
 	var tool := SurfaceTool.new()
 	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
 	tool.set_material(material)
 	var half := (size.x + 0.012) * 0.5
-	var cloth := Color("#27251f") if reward else Color("#bca174")
+	var cloth := Color("#bca174")
 	for segment in 32:
 		var a := TAU * segment / 32.0
 		var b := TAU * (segment + 1) / 32.0
@@ -35,7 +34,7 @@ func setup(size: Vector2, reward: bool, layer: int) -> void:
 				var w := Vector3(x, cos(a) * outer, sin(a) * outer)
 				var y := Vector3(x, cos(b) * outer, sin(b) * outer)
 				var z := Vector3(x, cos(b) * inner, sin(b) * inner)
-				var stripe := Color("#9b7944") if reward else Color("#80613a")
+				var stripe := Color("#80613a")
 				var tone := stripe if sin(a + ring * TAU / 5.0) > 0.50 else cloth
 				if side > 0:
 					_tri(tool, v, w, y, tone)
