@@ -113,8 +113,12 @@ const MASK_ROUTES := [
 ]
 const RING_DURATION := 0.94
 const SCORE_DURATION := 0.96
+const CLEAR_CORRIDOR := 0.10
+const CLEAR_HEADWAY := 0.11
+const CLEAR_EXIT := 0.30
 const DROP_DURATION := 0.32
 const DROP_SPREAD := 0.20
+const SCORE_ZERO_TIME := DROP_DURATION + (SCORE_DURATION - DROP_DURATION) * 0.75
 const BELL_STRIKE := 0.075
 const BUTTON_REST := 0.155
 const BUTTON_TRAVEL := 0.028
@@ -180,6 +184,14 @@ var _drop_count := 0
 var _landed := 0
 var _drop_side := 0
 var _drop_slot := 0
+var _clearing_weights := false
+var _cleared_slots: Array[Vector2i] = []
+var _clear_delays: Array[float] = []
+var _clear_clock := 0.0
+var _clear_duration := SCORE_DURATION
+var _clear_zero_at := SCORE_ZERO_TIME
+var _clear_zero_cued := false
+var _weight_exit_lift := 1.0
 var _stand: Node3D
 var _scale_lift := 3.0
 var _bell_lift := 3.0
@@ -237,6 +249,13 @@ func reset(balance: int = 0, player_damage: int = 0) -> void:
 	_landed = 0
 	_drop_side = 0
 	_drop_slot = 0
+	_clearing_weights = false
+	_cleared_slots.clear()
+	_clear_delays.clear()
+	_clear_clock = 0.0
+	_clear_duration = SCORE_DURATION
+	_clear_zero_at = SCORE_ZERO_TIME
+	_clear_zero_cued = false
 	_falling.multimesh.instance_count = 0
 	for side in 2:
 		var damage := maxi(0, player_damage if side == 0 else player_damage - balance)
@@ -364,10 +383,58 @@ func score(balance: int, amount: int, enemy: bool) -> void:
 		_falling.multimesh.set_instance_transform(i, HIDDEN_COIN)
 
 
+func reset_balance(camera: Camera3D) -> void:
+	_finish_coins()
+	_cleared_slots.clear()
+	_clear_delays.clear()
+	_clear_clock = 0.0
+	_clear_duration = SCORE_DURATION
+	_clear_zero_cued = false
+	for side in 2:
+		# Reverse the authored stacking order, not a height sort: later seats
+		# have entry corridors which may cross the earlier seats' corridors.
+		var count := _pan_counts[side]
+		for rank in count:
+			var slot := count - rank - 1
+			_cleared_slots.append(Vector2i(side, slot))
+			_clear_delays.append(rank * CLEAR_HEADWAY)
+		if count > 0:
+			_clear_duration = maxf(_clear_duration,
+					(count - 1) * CLEAR_HEADWAY + CLEAR_CORRIDOR + CLEAR_EXIT)
+	_clear_zero_at = maxf(SCORE_ZERO_TIME, _clear_duration - CLEAR_EXIT)
+	_falling.multimesh.instance_count = _cleared_slots.size()
+	_falling.multimesh.visible_instance_count = -1
+	var flight_bounds := _fall_bounds(6)
+	var bounds := global_transform * flight_bounds
+	_weight_exit_lift = TableTravel.overhead_lift(bounds, camera.global_transform, camera.fov)
+	flight_bounds.size.y += _weight_exit_lift
+	_falling.multimesh.custom_aabb = flight_bounds
+	var inverse := global_transform.affine_inverse()
+	for index in _cleared_slots.size():
+		var slot := _cleared_slots[index]
+		# Ownership changes at the exact same transform; only then hide the
+		# piled instances. The visible weights leave through the old entry corridors.
+		var pose := inverse * _piles[slot.x].global_transform \
+				* _piles[slot.x].multimesh.get_instance_transform(slot.y)
+		_falling.multimesh.set_instance_transform(index, pose)
+	_angle_from = _angle
+	_angle_to = 0.0
+	_score_clock = 0.0
+	_drop_count = 0
+	_landed = 0
+	_clearing_weights = not _cleared_slots.is_empty()
+	for side in 2:
+		_pan_counts[side] = 0
+		_coin_cursor[side] = 0
+		_piles[side].multimesh.visible_instance_count = 0
+
+
 func animate(delta: float, available: bool, hovered: bool) -> void:
 	if not _built:
 		return
 	var step := maxf(delta, 0.0)
+	if _clearing_weights:
+		_clear_clock = minf(_clear_clock + step, _clear_duration)
 	var attention := (1.0 if hovered else 0.24) if available else 0.0
 	_attention = lerpf(_attention, attention, 1.0 - exp(-step * 15.0))
 	_bell_trim.albedo_color = _trim_base.lerp(_trim_warm, _attention)
@@ -378,6 +445,11 @@ func animate(delta: float, available: bool, hovered: bool) -> void:
 	# The beam takes the load at the first impact, not while souls are in the air.
 	var progress := clampf((_score_clock - DROP_DURATION) / (SCORE_DURATION - DROP_DURATION), 0.0, 1.0)
 	var travel := smoothstep(0.0, 1.0, minf(progress / 0.75, 1.0))
+	if _clearing_weights:
+		# Dense pans keep the beam under load until the last reverse corridor
+		# is clear; the overhead exit is only presentation, not remaining load.
+		progress = clampf((_clear_clock - DROP_DURATION) / (_clear_zero_at - DROP_DURATION), 0.0, 1.0)
+		travel = smoothstep(0.0, 1.0, progress)
 	var impulse := sin(progress * TAU * 1.5) * exp(-progress * 5.0) * (1.0 - progress)
 	var direction := -1.0 if _drop_side == 0 else 1.0
 	_angle = lerpf(_angle_from, _angle_to, travel) + direction * impulse * 0.040
@@ -692,6 +764,9 @@ func _mask_fall_position(slot: int, index: int, _count: int, t: float) -> Vector
 
 
 func _animate_coins() -> void:
+	if _clearing_weights:
+		_clear_weight_flights()
+		return
 	for i in range(_landed, _drop_count):
 		var delay := DROP_SPREAD * float(i) / float(maxi(_drop_count - 1, 1))
 		var elapsed := _score_clock - delay
@@ -730,6 +805,37 @@ func _animate_coins() -> void:
 		_piles[_drop_side].multimesh.set_instance_transform(slot, pose)
 	if _landed == _drop_count:
 		_falling.multimesh.visible_instance_count = 0
+
+
+func _clear_weight_flights() -> void:
+	if not _clear_zero_cued and _clear_clock >= _clear_zero_at and is_zero_approx(_angle):
+		_clear_zero_cued = true
+		cue.emit("phase_zero", _beam.global_position)
+	var inverse := global_transform.affine_inverse()
+	var hangers: Array[Transform3D] = [_hangers[0].global_transform, _hangers[1].global_transform]
+	for index in _cleared_slots.size():
+		var slot := _cleared_slots[index]
+		var time := maxf(0.0, _clear_clock - _clear_delays[index])
+		if time >= CLEAR_CORRIDOR + CLEAR_EXIT:
+			# The complete weight has passed the top frustum plane before
+			# retiring this instance, never while it is still visible.
+			_falling.multimesh.set_instance_transform(index, HIDDEN_COIN)
+			continue
+		var seat := _coin_transform(slot.y)
+		var reverse := 1.0 - smoothstep(0.0, CLEAR_CORRIDOR, time)
+		seat.origin = _mask_fall_position(slot.y, 0, 1, reverse)
+		var world := hangers[slot.x] * seat
+		world.origin.y += _weight_exit_lift * smoothstep(0.0, CLEAR_EXIT, time - CLEAR_CORRIDOR)
+		_falling.multimesh.set_instance_transform(index, inverse * world)
+	if _clear_clock >= _clear_duration:
+		_falling.multimesh.visible_instance_count = 0
+		_clearing_weights = false
+		_cleared_slots.clear()
+		_clear_delays.clear()
+
+
+func balance_reset_duration() -> float:
+	return _clear_duration
 
 
 func _store_coin(slot: int) -> void:

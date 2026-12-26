@@ -30,7 +30,7 @@ static func _motion_id(id: String) -> String:
 
 
 static func impact_at(step: CardTable.Step) -> float:
-	if step.kind == "evolve":
+	if step.kind in ["phase", "sentence", "evolve"]:
 		return 0.42
 	if step.kind == "arrive":
 		return ARRIVAL_FLIGHT
@@ -45,6 +45,10 @@ static func impact_at(step: CardTable.Step) -> float:
 
 static func duration(step: CardTable.Step) -> float:
 	match step.kind:
+		"phase":
+			return 1.65
+		"sentence":
+			return 0.95
 		"move":
 			return 0.78 if CardTable.has_seal(step.card_id, "stone_guardian") else 0.54
 		"dive", "rise":
@@ -77,13 +81,14 @@ static func pitch(id: String) -> float:
 
 
 static func idle(home: Transform3D, id: String, clock: float, phase: float, buried: bool) -> Transform3D:
+	var airborne := CardTable.flies(id)
 	id = _motion_id(id)
 	var pose := home
 	var wave := clock + phase
 	if id == "grave_worm" and buried:
 		# The engraved sheet folds into its rift; its solid carrier never crosses the wood.
 		return pose
-	if CardTable.flies(id):
+	if airborne:
 		var rate := 4.0 if id == "ash_moth" else (2.4 if id == "carrion_crow" else 1.5)
 		pose.origin.y += 0.027 + sin(wave * rate) * 0.004
 		pose.basis = pose.basis * Basis(Vector3.FORWARD, sin(wave * rate * 0.7) * 0.018)
@@ -159,8 +164,9 @@ static func above_board(pose: Transform3D) -> Transform3D:
 
 
 static func idle_ceiling(home: Transform3D, id: String) -> float:
+	var airborne := CardTable.flies(id)
 	id = _motion_id(id)
-	if CardTable.flies(id):
+	if airborne:
 		return home.origin.y + 0.031 + HALF_WIDTH * sin(0.018)
 	if id == "lost_soul":
 		return home.origin.y + 0.014

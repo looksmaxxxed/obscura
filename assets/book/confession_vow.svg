@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="952" viewBox="0 0 900 952">
+  <title>Красный росчерк принятого обета</title>
+  <g transform="translate(0 16)" fill="none" stroke="#95372a" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M132 273Q268 246 419 268T718 262Q795 250 780 230Q769 215 749 235
+      Q726 268 783 278" stroke-width="7"/>
+    <path d="M196 282Q365 263 505 283T694 277M145 274q-46 28-66 6t27-31q40 0 43 25"
+      stroke-width="3.6"/>
+    <path d="m722 269 25 20m-13-26 26 17M98 283l-28 17" stroke-width="3"/>
+  </g>
+  <path transform="translate(0 16)" d="m792 285 7-3 5 5-7 5ZM102 305l5-3 4 5-6 4Z" fill="#95372a"/>
+</svg>

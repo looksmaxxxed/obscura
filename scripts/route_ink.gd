@@ -4,70 +4,16 @@ const SIZE := Vector2(1280, 1440)
 const PAPER := Color("#d9c299")
 static var _paper_texture: ImageTexture
 static var _stamp_seed := 0
+static var _landscape_layout: Array = []
+static var _landscape_lines: Array[PackedVector2Array] = []
+static var _landscape_colors: Array[PackedColorArray] = []
+static var _ink_obstacles: Dictionary = {}
+static var landscape_stats: Dictionary = {}
+const LANDSCAPE_WIDTHS := [2.4, 1.8, 1.25]
 
 
-static func composition(chapter: int, offset: Vector2 = Vector2.ZERO) -> Dictionary:
-	var profile := {"pawn": Vector2(640, 1360) + offset,
-		"bend": -70.0 if chapter == 1 else 0.0,
-		"center": Vector2(640, -1200 if chapter == 3 else 380) + offset,
-		"window_offset": offset, "river": []}
-	for row in range(-1, 9):
-		profile.river.append(Vector2(640 + sin(row * 1.17) * 210,
-			1200 - row * 400) + offset)
-	return profile
-
-
-static func river_path(profile: Dictionary) -> PackedVector2Array:
-	var line := PackedVector2Array()
-	var knots: Array = profile.river
-	for index in knots.size() - 1:
-		var a: Vector2 = knots[maxi(0, index - 1)]
-		var b: Vector2 = knots[index]
-		var c: Vector2 = knots[index + 1]
-		var d: Vector2 = knots[mini(knots.size() - 1, index + 2)]
-		for step in 8:
-			var t := step / 8.0
-			line.append(b.bezier_interpolate(b + (c - a) / 6.0, c - (d - b) / 6.0, c, t))
-	line.append(knots.back())
-	return line
-
-
-static func landscape(canvas: Node2D, chapter: int, profile: Dictionary) -> void:
-	if chapter == 1:
-		var spine := river_path(profile)
-		for index in range(1, spine.size() - 1, 2):
-			var tangent := (spine[index + 1] - spine[index - 1]).normalized()
-			var across := tangent.orthogonal()
-			var center := spine[index] + across * sin(index * 2.4) * 70
-			var moss := PackedVector2Array()
-			for edge in 9:
-				var a := edge * TAU / 9.0
-				var radius := 0.70 + _hash(index, edge) * 0.30
-				moss.append(center + tangent * cos(a) * radius * 71 +
-					across * sin(a) * radius * 105)
-			canvas.draw_colored_polygon(moss, Color("#59673e25"))
-			for root in 3:
-				var foot := center + across * (root - 1) * 19
-				var end := foot + tangent * 45 + across * (root - 1) * 34
-				canvas.draw_polyline(PackedVector2Array([foot, foot.lerp(end, 0.55) + across * 12,
-					end]), Color("#55482f32"), 2.0, true)
-	elif chapter == 2:
-		var center: Vector2 = profile.center
-		for side in [-1.0, 1.0]:
-			var walk := PackedVector2Array()
-			for index in 33:
-				var a := PI * index / 32.0
-				walk.append(center + Vector2(side * sin(a) * 367, cos(a) * 410))
-			canvas.draw_polyline(walk, Color("#66594220"), 60, true)
-		canvas.draw_rect(Rect2(center - Vector2(107, 81), Vector2(214, 162)), Color("#473d302a"))
-	else:
-		for row in range(-1, 8):
-			var y: float = 1210.0 - row * 400.0 + profile.window_offset.y
-			var width := 440.0 + sin(row * 0.7) * 40.0
-			var step := PackedVector2Array([Vector2(640 - width, y + 31), Vector2(640 - width, y),
-				Vector2(640 + width, y), Vector2(640 + width, y + 31)])
-			canvas.draw_polyline(step, Color("#59433035"), 11, true)
-			canvas.draw_polyline(step, Color("#473c2b35"), 3, true)
+static func composition(_chapter: int) -> Dictionary:
+	return {"pawn": Vector2(640, 1360)}
 
 
 static func paper(canvas: CanvasItem, chapter: int) -> void:
@@ -112,6 +58,123 @@ static func paper(canvas: CanvasItem, chapter: int) -> void:
 		for slot in crease.size():
 			crease[slot].x += 4.0
 		canvas.draw_polyline(crease, Color("#fff1c824"), 1.4, true)
+
+
+static func landscape(canvas: CanvasItem, chapter: int, offset: Vector2,
+		marks: Array[Vector3], roads: Array[PackedVector2Array]) -> void:
+	var layout: Array = [chapter, offset, marks, roads]
+	if layout != _landscape_layout:
+		_landscape_layout = layout.duplicate(true)
+		_landscape_lines = [PackedVector2Array(), PackedVector2Array(), PackedVector2Array()]
+		_landscape_colors = [PackedColorArray(), PackedColorArray(), PackedColorArray()]
+		_ink_obstacles.clear()
+		for mark in marks:
+			var extent := Vector2(1.0, 1.12) * (mark.z + 22)
+			_ink_bucket(Rect2(Vector2(mark.x, mark.y) - extent, extent * 2.0), {"mark": mark})
+		for road in roads:
+			for index in road.size() - 1:
+				_ink_bucket(Rect2(road[index], Vector2.ZERO).expand(road[index + 1]).grow(40),
+					{"a": road[index], "b": road[index + 1]})
+		if chapter != 1:
+			_landscape_field(chapter, offset)
+		landscape_stats = {"segments": _landscape_lines[0].size() / 2
+			+ _landscape_lines[1].size() / 2 + _landscape_lines[2].size() / 2,
+			"chapter": chapter, "offset": offset}
+	for batch in LANDSCAPE_WIDTHS.size():
+		if not _landscape_lines[batch].is_empty():
+			canvas.draw_multiline_colors(_landscape_lines[batch], _landscape_colors[batch],
+				LANDSCAPE_WIDTHS[batch], true)
+
+
+static func _ink_bucket(bounds: Rect2, item: Dictionary) -> void:
+	var low := (bounds.position / 160.0).floor()
+	var high := (bounds.end / 160.0).floor()
+	for row in range(int(low.y), int(high.y) + 1):
+		for column in range(int(low.x), int(high.x) + 1):
+			var key := Vector2i(column, row)
+			if not _ink_obstacles.has(key):
+				_ink_obstacles[key] = []
+			_ink_obstacles[key].append(item)
+
+
+static func _ink_fade(point: Vector2) -> float:
+	var fade := 1.0
+	var key := Vector2i(floori(point.x / 160.0), floori(point.y / 160.0))
+	for item: Dictionary in _ink_obstacles.get(key, []):
+		if item.has("mark"):
+			var mark: Vector3 = item.mark
+			var local := (point - Vector2(mark.x, mark.y)) / Vector2(1.0, 1.12)
+			fade = minf(fade, smoothstep(mark.z * 0.80, mark.z + 22, local.length()))
+		else:
+			var a: Vector2 = item.a
+			var b: Vector2 = item.b
+			var nearest := Geometry2D.get_closest_point_to_segment(point, a, b)
+			var fringe := 8.0 * sin(point.x * 0.031 + point.y * 0.019)
+			fade = minf(fade, lerpf(0.06, 1.0, smoothstep(11, 32 + fringe, point.distance_to(nearest))))
+	var rim := minf(minf(point.x, SIZE.x - point.x), minf(point.y, SIZE.y - point.y))
+	return fade * smoothstep(3, 25, rim)
+
+
+static func _ink_path(points: PackedVector2Array, alpha: float, batch: int = 1) -> void:
+	for index in points.size() - 1:
+		var first := points[index]
+		var last := points[index + 1]
+		var steps := maxi(1, ceili(first.distance_to(last) / 8.0))
+		for step in steps:
+			var a := first.lerp(last, step / float(steps))
+			var b := first.lerp(last, (step + 1) / float(steps))
+			if not Rect2(Vector2(2, 2), SIZE - Vector2(4, 4)).has_point(a) \
+					or not Rect2(Vector2(2, 2), SIZE - Vector2(4, 4)).has_point(b):
+				continue
+			var opacity := alpha * _ink_fade((a + b) * 0.5)
+			if opacity < 0.004:
+				continue
+			_landscape_lines[batch].append_array(PackedVector2Array([a, b]))
+			_landscape_colors[batch].append(Color(Color("#443b29"), opacity))
+
+
+static func _landscape_field(chapter: int, offset: Vector2) -> void:
+	# Sparse floor incisions belong to the same world as the architecture.
+	# The actual saved paths fade them out, including inactive future choices.
+	var first := floori((-offset.y - 140) / 140.0)
+	var last := ceili((SIZE.y - offset.y + 140) / 140.0)
+	for row in range(first, last):
+		for column in 9:
+			var salt := row * 193 + column * 71 + chapter * 307
+			var world := Vector2(column * 154.0 + (_hash(salt, 7) - 0.5) * 35,
+				row * 140.0 + (_hash(salt, 13) - 0.5) * 35)
+			var at := world + offset
+			if chapter == 2:
+				var arch := PackedVector2Array()
+				for step in 13:
+					var angle := PI + step * PI / 12.0
+					arch.append(at + Vector2(cos(angle) * 43, sin(angle) * 30))
+				_ink_path(arch, 0.13, 2)
+				_ink_path(PackedVector2Array([at + Vector2(-43, 0), at + Vector2(-43, 22),
+					at + Vector2(43, 22), at + Vector2(43, 0)]), 0.10, 2)
+			else:
+				var shift := 31.0 if posmod(row, 2) else -13.0
+				_ink_path(PackedVector2Array([at + Vector2(-49, -30), at + Vector2(38, -30),
+					at + Vector2(46, -22), at + Vector2(46, 28)]), 0.12, 2)
+				_ink_path(PackedVector2Array([at + Vector2(34, 30), at + Vector2(-45, 30),
+					at + Vector2(-49, 18), at + Vector2(-49, -22)]), 0.10, 2)
+				if posmod(salt, 4) == 0:
+					_ink_path(PackedVector2Array([at + Vector2(shift, -30), at + Vector2(shift - 8, -3),
+						at + Vector2(shift + 11, 12), at + Vector2(shift + 6, 30)]), 0.19, 2)
+
+
+static func contacts(canvas: CanvasItem, marks: Array[Dictionary]) -> void:
+	for index in marks.size():
+		var mark: Dictionary = marks[index]
+		var at: Vector2 = mark.at
+		var radius: Vector2 = mark.radius
+		for layer in 3:
+			var ring := PackedVector2Array()
+			for side in 13:
+				var angle := side * TAU / 13.0
+				var ripple := 0.82 + _hash(int(mark.salt) + side, 79) * 0.18
+				ring.append(at + Vector2(cos(angle), sin(angle)) * radius * ripple * (1.0 - layer * 0.22))
+			canvas.draw_colored_polygon(ring, Color(Color("#302619"), 0.018 + layer * 0.016))
 
 
 static func _hash(x: int, y: int) -> float:
@@ -209,6 +272,53 @@ static func stamp(canvas: CanvasItem, at: Vector2, foe: String, boss: bool,
 				_rack_judge(canvas, color)
 			"warden":
 				_seraph(canvas, color)
+	canvas.draw_set_transform(Vector2.ZERO)
+
+
+static func elite_ring(canvas: CanvasItem, at: Vector2, color: Color, size: float = 1.0) -> void:
+	canvas.draw_arc(at, 82 * size, 0, TAU, 49, color, 3.2 * size, true)
+	for side in [-1.0, 1.0]:
+		canvas.draw_line(at + Vector2(-72, side * 72) * size,
+				at + Vector2(72, -side * 72) * size, color, 4.0 * size, true)
+
+
+static func event_stamp(canvas: CanvasItem, at: Vector2, kind: String,
+		size: float, color: Color) -> void:
+	canvas.draw_set_transform(at, 0, Vector2.ONE * size)
+	match kind:
+		"altar":
+			canvas.draw_polyline(PackedVector2Array([Vector2(-74, 62), Vector2(-60, -14),
+					Vector2(60, -14), Vector2(74, 62), Vector2(-74, 62)]), color, 6, true)
+			canvas.draw_line(Vector2(-85, -22), Vector2(85, -22), color, 10, true)
+			for side in [-1.0, 1.0]:
+				canvas.draw_line(Vector2(side * 28, -35), Vector2(side * 28, -72), color, 5, true)
+			canvas.draw_circle(Vector2(0, -57), 14, color, false, 4, true)
+		"sacrifice":
+			canvas.draw_arc(Vector2(0, -17), 61, 0, PI, 33, color, 8, true)
+			canvas.draw_line(Vector2(-64, -17), Vector2(64, -17), color, 5, true)
+			canvas.draw_line(Vector2(0, 44), Vector2(0, 76), color, 8, true)
+			canvas.draw_line(Vector2(-40, 76), Vector2(40, 76), color, 6, true)
+			canvas.draw_polyline(PackedVector2Array([Vector2(0, -92), Vector2(-16, -58),
+					Vector2(0, -36), Vector2(16, -58), Vector2(0, -92)]), color, 5, true)
+		"ritual":
+			for side in [-1.0, 1.0]:
+				canvas.draw_rect(Rect2(side * 47 - 29, -70, 58, 114), color, false, 6)
+			canvas.draw_line(Vector2(-18, 68), Vector2(41, 68), color, 6, true)
+			canvas.draw_polyline(PackedVector2Array([Vector2(21, 51), Vector2(43, 68),
+					Vector2(21, 85)]), color, 5, true)
+		"confession":
+			canvas.draw_polyline(PackedVector2Array([Vector2(0, -62), Vector2(-71, -82),
+					Vector2(-71, 65), Vector2(0, 82), Vector2(71, 65),
+					Vector2(71, -82), Vector2(0, -62), Vector2(0, 82)]), color, 6, true)
+			for row in 4:
+				for side in [-1.0, 1.0]:
+					canvas.draw_line(Vector2(side * 19, -35 + row * 22),
+							Vector2(side * 54, -44 + row * 22), color, 3, true)
+		"treasury":
+			canvas.draw_rect(Rect2(-73, -13, 146, 88), color, false, 7)
+			canvas.draw_arc(Vector2(0, -13), 73, PI, TAU, 33, color, 7, true)
+			canvas.draw_rect(Rect2(-14, -30, 28, 57), color, false, 5)
+			canvas.draw_circle(Vector2(0, -6), 5, color, true, -1, true)
 	canvas.draw_set_transform(Vector2.ZERO)
 
 

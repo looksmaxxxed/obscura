@@ -4,6 +4,8 @@ signal resumed
 signal new_run_requested
 signal menu_requested
 signal quit_requested
+signal quit_confirmation_started
+signal quit_cancelled
 signal settings_changed(sensitivity: float, ambience: float, effects: float)
 signal settings_closed
 signal cue(action: String)
@@ -20,6 +22,9 @@ var _confirm_new_button: EngravedButton
 var _confirmation_note: Label
 var _can_continue := false
 var _confirming_new := false
+var _confirming_quit := false
+var _quit_return: Dictionary = {}
+var _quit_after_frame := 0
 var _shade: MenuShade
 var _column: VBoxContainer
 var _title: Label
@@ -286,7 +291,7 @@ func _ready() -> void:
 	_new_run_button = _add_button(_column, "NewRun", "Новый забег", _ask_new_run)
 	settings_button = _add_button(_column, "Settings", "Настройки", _open_settings)
 	menu_button = _add_button(_column, "MenuRequested", "В меню", menu_requested.emit)
-	quit_button = _add_button(_column, "Quit", "Выйти", quit_requested.emit)
+	quit_button = _add_button(_column, "Quit", "Выйти", request_quit)
 	_cancel_new_button = _add_button(_column, "KeepRun", "Вернуться к выбору", _cancel_new_run)
 	_confirm_new_button = _add_button(_column, "ReplaceRun", "Начать заново", _confirm_new_run)
 	_confirmation_note.hide()
@@ -336,24 +341,29 @@ func _focus_silently(control: Control) -> void:
 
 
 func _configure_menu() -> void:
+	var confirming := _confirming_new or _confirming_quit
 	_shade.title_mode = not _settings_open and (_is_title or _result != 0)
 	_shade.queue_redraw()
 	_engraving.title_mode = _is_title
 	_title.text = ("Победа" if _result > 0 else "Поражение") if _result != 0 else "Obscura"
-	if _confirming_new:
+	if _confirming_quit:
+		_title.text = "Выйти из игры?"
+	elif _confirming_new:
 		_title.text = "Новый забег?"
 	resume_button.text = "Снова" if _result != 0 else (
 			"Старт" if _is_title and not _can_continue else "Продолжить")
-	resume_button.visible = not _confirming_new
-	_new_run_button.visible = _is_title and _can_continue and not _confirming_new
-	menu_button.visible = not _is_title and not _confirming_new
-	settings_button.visible = _result == 0 and not _confirming_new
-	quit_button.visible = not _confirming_new
-	_confirmation_note.visible = _confirming_new
-	_cancel_new_button.visible = _confirming_new
-	_confirm_new_button.visible = _confirming_new
+	resume_button.visible = not confirming
+	_new_run_button.visible = _is_title and _can_continue and not confirming
+	menu_button.visible = not _is_title and not confirming
+	settings_button.visible = _result == 0 and not confirming
+	quit_button.visible = not confirming
+	_confirmation_note.visible = _confirming_new and not _confirming_quit
+	_cancel_new_button.visible = confirming
+	_confirm_new_button.visible = confirming
+	_cancel_new_button.text = "Отмена" if _confirming_quit else "Вернуться к выбору"
+	_confirm_new_button.text = "Выйти" if _confirming_quit else "Начать заново"
 	# canvas_items + expand already scales the 1280×720 logical canvas.
-	_title.add_theme_font_size_override("font_size", 112 if _is_title and not _confirming_new else 64)
+	_title.add_theme_font_size_override("font_size", 112 if _is_title and not confirming else 64)
 	_column.custom_minimum_size.x = 480.0 if _is_title else 440.0
 	_column.add_theme_constant_override("separation", 16 if _is_title else 12)
 	_engraving.custom_minimum_size.y = 70.0 if _is_title else 56.0
@@ -393,6 +403,8 @@ func set_open(value: bool, is_title: bool = false, result: int = 0, can_continue
 	get_viewport().gui_release_focus()
 	_settings_open = false
 	_confirming_new = false
+	_confirming_quit = false
+	_quit_return.clear()
 	_settings_column.hide()
 	_column.show()
 	if not value:
@@ -415,6 +427,9 @@ func _ask_new_run() -> void:
 
 
 func _cancel_new_run() -> void:
+	if _confirming_quit:
+		_cancel_quit()
+		return
 	cue.emit("cancel")
 	_confirming_new = false
 	_configure_menu()
@@ -423,10 +438,59 @@ func _cancel_new_run() -> void:
 
 
 func _confirm_new_run() -> void:
+	if _confirming_quit:
+		if Engine.get_process_frames() < _quit_after_frame:
+			return
+		if _quit_return.settings:
+			settings_closed.emit()
+		_confirming_quit = false
+		_quit_return.clear()
+		quit_requested.emit()
+		return
 	if not _confirming_new:
 		return
 	_confirming_new = false
 	new_run_requested.emit()
+
+
+func request_quit() -> void:
+	if _confirming_quit:
+		return
+	_quit_return = {"visible": visible, "settings": _settings_open,
+		"title": _is_title, "result": _result, "focus": get_viewport().gui_get_focus_owner()}
+	_confirming_quit = true
+	_quit_after_frame = Engine.get_process_frames() + 2
+	_settings_open = false
+	_settings_column.hide()
+	_column.show()
+	if not visible:
+		_is_title = false
+		_result = 0
+	quit_confirmation_started.emit()
+	_configure_menu()
+	show()
+	_position_column()
+	_focus_silently(_cancel_new_button)
+
+
+func _cancel_quit() -> void:
+	cue.emit("cancel")
+	var was_visible: bool = _quit_return.visible
+	var focus: Control = _quit_return.focus
+	_settings_open = _quit_return.settings
+	_is_title = _quit_return.title
+	_result = _quit_return.result
+	_confirming_quit = false
+	_quit_return.clear()
+	get_viewport().gui_release_focus()
+	_configure_menu()
+	_settings_column.visible = _settings_open
+	_column.visible = not _settings_open
+	visible = was_visible
+	_position_column()
+	if was_visible and is_instance_valid(focus) and focus.is_visible_in_tree():
+		_focus_silently(focus)
+	quit_cancelled.emit()
 
 
 func _build_settings(title_font: Font) -> void:
@@ -483,12 +547,12 @@ func _build_settings(title_font: Font) -> void:
 	for binding in [
 		["Осмотреться", "Мышь"],
 		["Вернуть взгляд к столу", "W"],
-		["Выбрать карту, путь, награду", "ЛКМ"],
+		["Выбрать карту, путь или действие", "ЛКМ"],
 		["Добрать карту", "ЛКМ по колоде"],
 		["Завершить ход", "ЛКМ по звонку"],
-		["Рассмотреть карту", "Зажать ЛКМ на 0,35 с"],
-		["Открыть книгу", "ЛКМ по книге"],
-		["Листать страницы", "Колесо мыши"],
+		["Осмотр карты в бою", "Зажать ЛКМ на 0,35 с"],
+		["Осмотр карты вне боя", "ЛКМ по карте"],
+		["Открыть книгу / листать", "ЛКМ / колесо мыши"],
 		["Закрыть осмотр или книгу", "ПКМ"],
 		["Пауза", "Esc"],
 	]:
@@ -645,6 +709,11 @@ func _close_settings() -> void:
 func _input(event: InputEvent) -> void:
 	if not visible:
 		return
+	# Consume the second press before GUI dispatch can hit the new confirmation.
+	if _confirming_quit and event is InputEventMouseButton \
+			and event.button_index == MOUSE_BUTTON_LEFT and event.double_click:
+		get_viewport().set_input_as_handled()
+		return
 	if event is InputEventMouseMotion and event.relative != Vector2.ZERO:
 		_focus_input_frame = Engine.get_process_frames()
 	elif event.is_pressed():
@@ -652,17 +721,17 @@ func _input(event: InputEvent) -> void:
 			if event.is_action(navigation):
 				_focus_input_frame = Engine.get_process_frames()
 				break
-	if not _settings_open and not _confirming_new:
+	if not _settings_open and not _confirming_new and not _confirming_quit:
 		return
 	if event.is_action("pause") or event.is_action("ui_cancel"):
 		get_viewport().set_input_as_handled()
 		if event.is_pressed() and not event.is_echo():
-			if _confirming_new:
+			if _confirming_new or _confirming_quit:
 				_cancel_new_run()
 			else:
 				_close_settings()
 
 
 func _unhandled_input(_event: InputEvent) -> void:
-	if visible and (_settings_open or _confirming_new):
+	if visible and (_settings_open or _confirming_new or _confirming_quit):
 		get_viewport().set_input_as_handled()

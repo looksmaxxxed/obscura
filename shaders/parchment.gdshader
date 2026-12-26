@@ -7,10 +7,10 @@ uniform bool card_back = false;
 uniform bool soul_back = false;
 uniform float attention : hint_range(0.0, 1.0) = 0.0;
 uniform vec4 mark_color : source_color = vec4(0.65, 0.31, 0.07, 1.0);
-uniform sampler2D health_plate : source_color, filter_linear_mipmap_anisotropic;
-uniform sampler2D attack_plate : source_color, filter_linear_mipmap_anisotropic;
-uniform bool replace_health = false;
-uniform bool replace_attack = false;
+uniform sampler2D health_digit : source_color, filter_linear_mipmap_anisotropic;
+uniform sampler2D attack_digit : source_color, filter_linear_mipmap_anisotropic;
+uniform bool use_health_digit = false;
+uniform bool use_attack_digit = false;
 uniform float wounded : hint_range(0.0, 1.0) = 0.0;
 uniform float hurt : hint_range(0.0, 1.0) = 0.0;
 uniform float readiness : hint_range(0.0, 1.0) = 1.0;
@@ -311,17 +311,21 @@ void fragment() {
 	float chapter_relief = 0.0;
 	vec3 paper = chapter_surface(living_plate(UV), UV, chapter_relief);
 	// Only the engraved numerals are exchanged, never the heart, blade or seal.
-	vec2 stat_min = vec2(424.0, 772.0) / vec2(640.0, 928.0);
-	vec2 stat_max = vec2(514.0, 885.0) / vec2(640.0, 928.0);
+	vec2 stat_min = vec2(424.0, 770.0) / vec2(640.0, 928.0);
+	vec2 stat_max = vec2(514.0, 882.0) / vec2(640.0, 928.0);
 	float health_mask = step(stat_min.x, UV.x) * step(UV.x, stat_max.x)
 			* step(stat_min.y, UV.y) * step(UV.y, stat_max.y);
-	if (replace_health) {
-		paper = mix(paper, texture(health_plate, UV).rgb, health_mask);
+	vec2 digit_size = vec2(90.0, 112.0) / vec2(640.0, 928.0);
+	if (use_health_digit) {
+		vec2 digit_uv = clamp((UV - stat_min) / digit_size, vec2(0.0), vec2(1.0));
+		paper = mix(paper, texture(health_digit, digit_uv).rgb, health_mask);
 	}
-	if (replace_attack) {
+	if (use_attack_digit) {
 		float attack_mask = step(121.0 / 640.0, UV.x) * step(UV.x, 211.0 / 640.0)
 				* step(stat_min.y, UV.y) * step(UV.y, stat_max.y);
-		paper = mix(paper, texture(attack_plate, UV).rgb, attack_mask);
+		vec2 digit_uv = clamp((UV - vec2(121.0, 770.0) / vec2(640.0, 928.0))
+				/ digit_size, vec2(0.0), vec2(1.0));
+		paper = mix(paper, texture(attack_digit, digit_uv).rgb, attack_mask);
 		float ink = attack_mask * (1.0 - smoothstep(0.08, 0.30, dot(paper, vec3(0.2126, 0.7152, 0.0722))));
 		vec3 tone = attack_shift < 0.0 ? vec3(0.18, 0.025, 0.02) : vec3(0.12, 0.068, 0.020);
 		paper = mix(paper, tone, ink * 0.68);

@@ -2,8 +2,15 @@ shader_type spatial;
 render_mode cull_disabled, diffuse_burley, specular_schlick_ggx;
 
 uniform sampler2D ink_texture : source_color, filter_linear_mipmap_anisotropic;
-uniform bool ritual_reward = false;
+uniform vec4 paper_tint : source_color = vec4(1.0);
+uniform vec4 paper_edge_tint : source_color = vec4(1.0);
+uniform vec4 paper_focus = vec4(0.5, 0.65, 1.7, 1.05);
+uniform vec2 paper_margin = vec2(0.24, 0.88);
+uniform vec2 paper_gain = vec2(0.82, 0.38);
+uniform vec3 paper_far = vec3(0.08, 0.42, 0.27);
+uniform float paper_fill_gain : hint_range(0.0, 0.2) = 0.0;
 uniform bool relief_piece = false;
+uniform float relief_visibility : hint_range(0.0, 1.0) = 1.0;
 uniform bool clip_sheet = false;
 uniform vec2 sheet_size = vec2(1.18, 1.30);
 uniform vec4 relief_tint : source_color = vec4(1.0);
@@ -36,7 +43,7 @@ void vertex() {
 		vec3 flat_normal = normalize(transpose(mat3(MODEL_MATRIX)) * clip_normal);
 		NORMAL = normalize(mix(flat_normal, NORMAL, relief_lift));
 	}
-	if (!ritual_reward && !relief_piece) {
+	if (!relief_piece) {
 		float across = UV.x * 39.0 + sin(UV.y * 13.0) * 0.4;
 		float along = UV.y * 28.0;
 		VERTEX.z += 0.0006 * sin(across) + 0.0004 * sin(along);
@@ -49,6 +56,20 @@ void vertex() {
 }
 
 void fragment() {
+	// One fixed pixel mask for every overlapping face keeps opaque depth ordering.
+	// Instance fading did not remove shadow casters; retain the authored light ramp.
+	if (relief_piece && !IN_SHADOW_PASS) {
+		if (relief_visibility <= 0.0) {
+			discard;
+		}
+		if (relief_visibility < 1.0) {
+			vec2 pixel = floor(FRAGCOORD.xy);
+			float threshold = fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
+			if (relief_visibility < threshold) {
+				discard;
+			}
+		}
+	}
 	if (relief_piece && clip_sheet) {
 		vec3 relative = world_point - clip_origin;
 		vec3 across_axis = normalize(cross(clip_axis, clip_normal));
@@ -62,33 +83,24 @@ void fragment() {
 		discard;
 	}
 	vec3 paper = texture(ink_texture, UV).rgb;
-	if (ritual_reward) {
-		// The authored gold palette is the foil; pale lettering stays matte.
-		float foil = smoothstep(0.08, 0.22, paper.r - paper.b) * smoothstep(0.12, 0.40, paper.r);
-		vec2 texel = 1.0 / vec2(textureSize(ink_texture, 0));
-		float left = length(texture(ink_texture, UV - vec2(texel.x, 0)).rgb);
-		float right = length(texture(ink_texture, UV + vec2(texel.x, 0)).rgb);
-		float up = length(texture(ink_texture, UV - vec2(0, texel.y)).rgb);
-		float down = length(texture(ink_texture, UV + vec2(0, texel.y)).rgb);
-		vec2 grain = vec2(sin(UV.x * 740.0 + sin(UV.y * 71.0)), sin(UV.y * 930.0)) * 0.018;
-		vec2 emboss = vec2(right - left, down - up) * 0.22 + grain * (1.0 - foil);
-		NORMAL = normalize(NORMAL - TANGENT * emboss.x - BINORMAL * emboss.y);
-		ALBEDO = paper;
-		ROUGHNESS = mix(0.96, 0.49, foil);
-		METALLIC = foil * 0.66;
-		SPECULAR = 0.22;
-		EMISSION = paper * foil * 0.045;
-	} else if (relief_piece) {
+	if (relief_piece) {
 		ALBEDO = relief_tint.rgb * (relief_vertex_color ? COLOR.rgb : vec3(1.0));
 		METALLIC = relief_metallic;
 		ROUGHNESS = relief_roughness;
 		SPECULAR = relief_specular;
 	} else {
-		// Broad, quiet falloff around the pawn/fork, not a bright rectangular sheet.
-		float focus_distance = length((UV - vec2(0.5, 0.65)) * vec2(1.7, 1.05));
-		float margin = smoothstep(0.24, 0.88, focus_distance);
-		float far_edge = 1.0 - smoothstep(0.08, 0.42, UV.y);
-		ALBEDO = paper * mix(0.82, 0.38, margin) * (1.0 - 0.27 * far_edge);
+		// All chapters share the same linear-space paper grade; source
+		// brightness protects dark stamps and the warm-red selection ink.
+		float focus_distance = length((UV - paper_focus.xy) * paper_focus.zw);
+		float margin = smoothstep(paper_margin.x, paper_margin.y, focus_distance);
+		float far_edge = 1.0 - smoothstep(paper_far.x, paper_far.y, UV.y);
+		float pulp = smoothstep(0.06, 0.32, dot(paper, vec3(0.2126, 0.7152, 0.0722)));
+		vec3 tint = mix(paper_tint.rgb, paper_edge_tint.rgb, margin);
+		vec3 dyed_paper = paper * mix(vec3(1.0), tint, pulp);
+		ALBEDO = dyed_paper * mix(paper_gain.x, paper_gain.y, margin) * (1.0 - paper_far.z * far_edge);
+		// A low, non-directional paper floor survives shadow/cone falloff.
+		// No added light/spot, no white wash of the ink, no lift of relief.
+		EMISSION = dyed_paper * paper_fill_gain * pulp;
 		ROUGHNESS = 0.96;
 		SPECULAR = 0.12;
 	}

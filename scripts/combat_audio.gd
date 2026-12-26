@@ -95,6 +95,48 @@ const FOLEY := {
 	],
 }
 
+# Only the 37 technically accepted files; suffixes retain their source identity.
+const WAV_GROUPS := {
+	"combat/swish": [2],
+	"ritual/ui_focus": [1, 2, 3],
+	"ritual/ui_confirm": [1, 2, 3],
+	"new/handling/ch01_wood_heavy_metal_place": [1],
+	"new/handling/ch01_wood_heavy_metal_remove": [1, 2],
+	"new/handling/ch01_wood_small_metal_place": [1, 2, 3],
+	"new/handling/ch01_wood_small_metal_remove": [1, 2, 3],
+	"new/handling/ch02_stone_paper_bundle_place": [2, 3],
+	"new/handling/ch02_stone_paper_bundle_remove": [1, 2, 3],
+	"new/handling/ch02_stone_small_metal_place": [1, 2, 3],
+	"new/handling/ch02_stone_small_metal_remove": [2, 3],
+	"new/handling/ch02_stone_heavy_metal_place": [1],
+	"new/handling/ch02_stone_heavy_metal_remove": [1, 3],
+	"new/events/bowl_ignite": [1, 2],
+	"new/events/elite_reveal": [1, 2, 3],
+	"new/events/phase_zero": [2],
+	"new/events/resurrect_draw": [1, 2],
+}
+const HANDLING_CUES := {
+	"scale_lift": ["heavy_metal", "remove", -21.0],
+	"scale_land": ["heavy_metal", "place", -21.0],
+	"bell_lift": ["small_metal", "remove", -24.0],
+	"bell_land": ["small_metal", "place", -24.0],
+	"deck_lift": ["paper_bundle", "remove", -22.0],
+	"deck_land": ["paper_bundle", "place", -22.0],
+}
+# phase_zero's source is -12 dBFS; other event peaks are -6..-3.
+const EVENT_GAINS := {
+	"bowl_ignite": -10.0, "elite_reveal": -9.0,
+	"phase_zero": -3.0, "resurrect_draw": -6.0,
+}
+# Measured at the game Mix output, relative to the unchanged card/bell players.
+# Keep sustained voices readable above the room without making impacts louder
+# by the same amount; the existing Mix limiter remains the final safety net.
+const GROUP_GAIN_DB := {
+	"voice": 10.0, "cry": 8.0, "breath": 10.0,
+	"motion": 6.0, "combat": 4.0, "paper": 12.0, "browse": 10.0,
+	"ui": 14.0, "handling": 8.0, "small_metal": 10.0, "ritual": 8.0,
+}
+
 var mix_bus: StringName
 var effects_bus: StringName
 var _sounds: Dictionary = {}
@@ -106,6 +148,7 @@ var _ritual_times: Dictionary = {}
 var _menu_times: Dictionary = {}
 var _host_cooldown := 0.0
 var _host_recent := 1.0
+var _chapter := 0
 
 
 func _ready() -> void:
@@ -126,7 +169,10 @@ func _ready() -> void:
 	AudioServer.set_bus_send(index, mix_bus)
 	for texture: String in FOLEY:
 		_sounds[texture] = FOLEY[texture]
+	_load_wavs()
 	for texture: String in TEXTURES:
+		if _sounds.has(texture):
+			continue
 		var variants: Array[AudioStreamWAV] = []
 		for variant in VARIATIONS:
 			variants.append(_synthesize(texture, variant))
@@ -136,10 +182,30 @@ func _ready() -> void:
 			_build_vocal(foe, kind)
 	_build_vocal("cantor", "breath")
 	for texture: String in RITUAL_TEXTURES:
+		if _sounds.has(texture):
+			continue
 		var variants: Array[AudioStreamWAV] = []
 		for variant in VARIATIONS:
 			variants.append(_synthesize_ritual(texture, variant))
 		_sounds[texture] = variants
+
+
+func _load_wavs() -> void:
+	for prefix: String in WAV_GROUPS:
+		var variants: Array[AudioStreamWAV] = []
+		for number: int in WAV_GROUPS[prefix]:
+			var path := "res://assets/audio/%s_%02d.wav" % [prefix, number]
+			# Missing import/remap must retain the existing sound, including in PCK.
+			if ResourceLoader.exists(path):
+				var stream := load(path) as AudioStreamWAV
+				if stream != null:
+					variants.append(stream)
+		if not variants.is_empty():
+			_sounds[prefix.get_file()] = variants
+
+
+func set_chapter(chapter: int) -> void:
+	_chapter = chapter
 
 
 func route_props(props: Node) -> void:
@@ -295,6 +361,7 @@ func browse(point: Vector3) -> void:
 
 
 func book_sound(action: String, point: Vector3) -> void:
+	point = to_local(point)
 	match action:
 		"open":
 			_play("book_open", point, -18.0)
@@ -306,7 +373,14 @@ func book_sound(action: String, point: Vector3) -> void:
 
 func ritual(action: String, point: Vector3 = Vector3(0, 0.87, 0)) -> void:
 	# The route supplies world coordinates; combat's existing local API is unchanged.
+	if get_tree().paused:
+		return
+	if action == "phase_zero":
+		event_cue(action, point)
+		return
 	point = to_local(point)
+	if _handling_ritual(action, point):
+		return
 	if action in ["map_hover", "reward_hover", "skip_hover"]:
 		if _allow(_ritual_times, "hover", 85):
 			_play("ui_focus", point, -28.0, 0.88 if action == "skip_hover" else 1.0)
@@ -383,6 +457,43 @@ func ritual(action: String, point: Vector3 = Vector3(0, 0.87, 0)) -> void:
 			_play("cloth_fold", point, -29.0, 1.7)
 
 
+func _handling_ritual(action: String, point: Vector3) -> bool:
+	var spec: Array = HANDLING_CUES.get(action, [])
+	if spec.is_empty() or _chapter not in [1, 2]:
+		return false
+	var material := "ch01_wood" if _chapter == 1 else "ch02_stone"
+	var key := "%s_%s_%s" % [material, spec[0], spec[1]]
+	if not _sounds.has(key):
+		return false
+	# Each sender owns its contact edge; two real objects may land in one frame.
+	_play(key, point, spec[2], 1.0, false)
+	match action:
+		"scale_lift":
+			_play("chain_carry", point, -25.0, 0.64)
+		"scale_land":
+			_play("chain_carry", point, -27.0, 0.95)
+		"deck_lift":
+			_play("book_turn", point, -22.0, 0.83)
+		"deck_land":
+			_play("browse", point, -18.0, 0.76)
+	return true
+
+
+func event_cue(action: String, point: Vector3) -> void:
+	if get_tree().paused:
+		return
+	match action:
+		"book_open", "book_close", "book_turn":
+			if _allow(_ritual_times, action, 85):
+				book_sound(action.trim_prefix("book_"), point)
+		"select":
+			if _allow(_ritual_times, "event_select", 85):
+				_play("browse", to_local(point), -23.0)
+		_:
+			if EVENT_GAINS.has(action) and _sounds.has(action):
+				_play(action, to_local(point), EVENT_GAINS[action], 1.0, false)
+
+
 func menu(action: String) -> void:
 	# A separate non-positional ALWAYS pool survives pause and transient resets.
 	match action:
@@ -428,7 +539,7 @@ func _play_menu(texture: String, gain: float, pitch: float = 1.0) -> void:
 		_menu_voices.append(player)
 	player.bus = effects_bus
 	player.stream = _sounds[texture][_variant(texture)]
-	player.volume_db = gain
+	player.volume_db = gain + _gain_trim(texture)
 	player.pitch_scale = pitch
 	player.play()
 
@@ -450,7 +561,31 @@ func _new_voice() -> AudioStreamPlayer3D:
 	return player
 
 
-func _play(texture: String, point: Vector3, gain: float, pitch: float = 1.0) -> void:
+func _gain_trim(texture: String) -> float:
+	if texture == "voice_cantor_breath":
+		return GROUP_GAIN_DB.breath
+	if texture.begins_with("voice_"):
+		return GROUP_GAIN_DB.cry if texture.ends_with("_cry") else GROUP_GAIN_DB.voice
+	if texture.begins_with("ui_"):
+		return GROUP_GAIN_DB.ui
+	if texture in ["book_open", "book_close", "book_turn"]:
+		return GROUP_GAIN_DB.paper
+	if texture == "browse":
+		return GROUP_GAIN_DB.browse
+	if texture.begins_with("ch01_") or texture.begins_with("ch02_"):
+		return GROUP_GAIN_DB.small_metal if "_small_metal_" in texture else GROUP_GAIN_DB.handling
+	if TEXTURES.has(texture):
+		return GROUP_GAIN_DB.motion if texture in ["swish", "wing", "heave", "whisper",
+			"scrape", "scuttle", "earth", "unfold"] else GROUP_GAIN_DB.combat
+	if RITUAL_TEXTURES.has(texture) or texture == "pilgrim_land":
+		return GROUP_GAIN_DB.ritual
+	return 0.0
+
+
+func _play(texture: String, point: Vector3, gain: float, pitch: float = 1.0,
+		jitter: bool = true) -> void:
+	if get_tree().paused:
+		return
 	var player: AudioStreamPlayer3D
 	for voice in _voices:
 		if not voice.playing:
@@ -462,8 +597,8 @@ func _play(texture: String, point: Vector3, gain: float, pitch: float = 1.0) -> 
 	player.position = point
 	player.bus = effects_bus
 	player.stream = _sounds[texture][_variant(texture)]
-	player.volume_db = gain + _rng.randf_range(-0.7, 0.7)
-	player.pitch_scale = pitch * _rng.randf_range(0.97, 1.03)
+	player.volume_db = gain + _gain_trim(texture) + (_rng.randf_range(-0.7, 0.7) if jitter else 0.0)
+	player.pitch_scale = pitch * (_rng.randf_range(0.97, 1.03) if jitter else 1.0)
 	player.play()
 
 

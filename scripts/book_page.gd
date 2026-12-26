@@ -80,6 +80,8 @@ static func spreads(chapter: int = 1, carried: Array[String] = []) -> Array[Dict
 		pages.append({"kind": "entry", "id": "crypt_imago",
 			"family": CardTable.family("crypt_imago"), "origin": "form"})
 	pages.append({"kind": "commanders", "id": "", "family": "", "origin": ""})
+	for kind: String in ["altar", "sacrifice", "ritual", "confession", "treasury", "elite", "boss"]:
+		pages.append({"kind": "encounter", "id": kind, "family": "", "origin": ""})
 	return pages
 
 
@@ -154,6 +156,8 @@ func _layout() -> void:
 		_chapter_layout()
 	elif item.kind == "commanders":
 		_commanders_layout()
+	elif item.kind == "encounter":
+		_encounter_layout()
 	else:
 		_entry_layout()
 	var number := left_page(page_index) + int(right_page)
@@ -214,25 +218,105 @@ func _contents_layout() -> void:
 			_link_row(Entries.entry(item.id).name, index, y, "entry")
 			y += 42.0
 	y += 30.0
-	var count := ceili(float(extra.size() - int(right_page)) / 2.0)
-	var gap := minf(42.0, (1040.0 - y) / maxf(1.0, count))
-	for slot in range(int(right_page), extra.size(), 2):
-		var index := extra[slot]
+	var sections := _contents_sections(extra)
+	var capacity := maxi(2, floori((1040.0 - y) / 42.0))
+	var columns := _contents_columns(sections, capacity)
+	var column_count := 2 if columns.size() <= 2 else 4
+	while columns.size() > column_count:
+		capacity += 1
+		columns = _contents_columns(sections, capacity)
+	var gap := minf(42.0, (1040.0 - y) / capacity)
+	var per_page := 1 if column_count == 2 else 2
+	var width := (748.0 - 32.0 * (per_page - 1)) / per_page
+	for column in per_page:
+		var slot := int(right_page) * per_page + column
+		if slot >= columns.size():
+			break
+		var rows := columns[slot]
+		var left := 76.0 + column * (width + 32.0)
+		for row in rows.size():
+			var at := y + row * gap
+			var target: int = rows[row].target
+			if target < 0:
+				var title: String = rows[row].title
+				var size := mini(30, int(gap - 8.0))
+				while size > 1 and heading.get_string_size(
+						title, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x > width - 56.0:
+					size -= 1
+				_block(title, Vector2(left + 56.0, at), width - 56.0, size, heading, RUBRIC)
+				continue
+			var item: Dictionary = collection[target]
+			var text: String = "Печати встреч"
+			if item.kind == "encounter":
+				text = Entries.encounter(item.id, chapter).name
+			elif item.kind != "commanders":
+				text = Entries.entry(item.id).name
+			_link_row(text, target, at, "entry", null, mini(29, int(gap - 9.0)), left, width)
+
+
+func _contents_sections(extra: Array[int]) -> Array[Dictionary]:
+	var sections: Array[Dictionary] = [
+		{"title": "Жертвенная стопка", "indices": []},
+		{"title": "Перенесённые карты", "indices": []},
+		{"title": "Карты прежнего забега", "indices": []},
+		{"title": "Превращения", "indices": []},
+		{"title": "Знаки пути", "indices": []},
+		{"title": "Противники", "indices": []},
+	]
+	for index in extra:
 		var item: Dictionary = collection[index]
-		var text: String = "Печати встреч" if item.kind == "commanders" else Entries.entry(item.id).name
-		_link_row(text, index, y, "entry", null, mini(29, int(gap - 9.0)))
-		y += gap
+		var section := 2
+		if item.kind == "commanders" or (item.kind == "encounter" and item.id in ["elite", "boss"]):
+			section = 5
+		elif item.kind == "encounter":
+			section = 4
+		else:
+			match item.origin:
+				"soul": section = 0
+				"carry": section = 1
+				"form": section = 3
+		sections[section].indices.append(index)
+	return sections.filter(func(section: Dictionary) -> bool: return not section.indices.is_empty())
+
+
+func _contents_columns(sections: Array[Dictionary], capacity: int) -> Array[Array]:
+	var columns: Array[Array] = [[]]
+	for section in sections:
+		var indices: Array = section.indices
+		var start := 0
+		while start < indices.size():
+			var rows := columns[-1]
+			var available := capacity - rows.size()
+			var needed := indices.size() - start + 1
+			# Keep a section together when it fits a column; repeat its rubric
+			# when a larger legacy collection must continue in the next one.
+			if available < 2 or (start == 0 and needed <= capacity and needed > available):
+				columns.append([])
+				rows = columns[-1]
+				available = capacity
+			rows.append({"title": section.title, "target": -1})
+			var count := mini(indices.size() - start, available - 1)
+			for index in range(start, start + count):
+				rows.append({"target": indices[index]})
+			start += count
+			if start < indices.size():
+				columns.append([])
+	return columns
 
 
 func _link_row(text: String, target: int, y: float, kind: String, coat: Texture2D = null,
-		entry_size: int = 29) -> void:
+		entry_size: int = 29, column_left: float = 76.0, column_width: float = 748.0) -> void:
 	var chapter := kind == "chapter"
 	var font: Font = heading if chapter else body
 	var size := 32 if chapter else entry_size
-	var x := 148.0 if chapter else 132.0
+	var x := column_left + (72.0 if chapter else 56.0)
+	var number_x := column_left + column_width - 56.0
+	while size > 1 and font.get_string_size(
+			text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x > number_x - x - 26.0:
+		size -= 1
 	var color := RUBRIC if chapter else INK
 	var link := links.size()
-	links.append({"rect": Rect2(76, y - 4, 748, 52 if chapter else size + 8),
+	links.append({"rect": Rect2(column_left, y - 4, column_width, 52 if chapter else size + 8),
 			"target": target, "kind": kind})
 	if coat != null:
 		ornaments.append({"rect": Rect2(86, y - 3, 46, 46), "texture": coat, "link": link})
@@ -240,12 +324,18 @@ func _link_row(text: String, target: int, y: float, kind: String, coat: Texture2
 	_block(text, Vector2(x, y), width + 1, size, font, color)
 	blocks[-1]["link"] = link
 	var start := x + width + 14.0
-	var dot := body.get_string_size(".", HORIZONTAL_ALIGNMENT_LEFT, -1, 25).x
-	var count := maxi(0, floori((756.0 - start) / dot))
+	var dot_size := mini(25, size)
+	var dot := body.get_string_size(".", HORIZONTAL_ALIGNMENT_LEFT, -1, dot_size).x
+	var count := maxi(0, floori((number_x - 12.0 - start) / dot))
 	if count > 0:
-		_block(".".repeat(count), Vector2(start, y + float(size - 25)), count * dot + 1, 25, body, FADED)
+		_block(".".repeat(count), Vector2(start, y + float(size - dot_size)), count * dot + 1, dot_size, body, FADED)
 		blocks[-1]["link"] = link
-	_block(str(left_page(target)), Vector2(768, y + float(size - 29)), 48, 29, body, color, true)
+	var number_size := mini(29, size)
+	while number_size > 1 and body.get_string_size(
+			str(left_page(target)), HORIZONTAL_ALIGNMENT_LEFT, -1, number_size).x > 48.0:
+		number_size -= 1
+	_block(str(left_page(target)), Vector2(number_x, y + float(size - number_size)),
+		48, number_size, body, color, true)
 	blocks[-1]["link"] = link
 
 
@@ -282,6 +372,25 @@ func _commanders_layout() -> void:
 				Vector2(112, y + 57.0), TEXT_WIDTH, 34, body)
 		else:
 			_block(name, Vector2(344, 302 + index * 275), 440, 38, heading)
+
+
+func _encounter_layout() -> void:
+	var entry := Entries.encounter(collection[page_index].id, chapter)
+	if not right_page:
+		_block(entry.name, Vector2(92, 82), TEXT_WIDTH, 50, heading, RUBRIC, true)
+		links.append({"rect": Rect2(92, 78, TEXT_WIDTH, 68), "target": 0, "kind": "contents"})
+		blocks[-1]["link"] = 0
+		_block(RunState.CHAPTERS[chapter - 1], Vector2(92, 158), TEXT_WIDTH, 32, body, FADED, true)
+		if collection[page_index].id == "elite":
+			for index in RunState.FOES.size():
+				_block(ChapterCards.COMMANDERS[chapter - 1][RunState.FOES[index]],
+						Vector2(344, 302 + index * 275), 440, 38, heading)
+	else:
+		var size := BODY_SIZE
+		while size > 28 and body.get_multiline_string_size(
+				entry.rule, HORIZONTAL_ALIGNMENT_LEFT, TEXT_WIDTH, size).y > 944.0:
+			size -= 1
+		_block(entry.rule, Vector2(112, 82), TEXT_WIDTH, size, body)
 
 
 func _drop_cap(text: String, y: float) -> float:
@@ -419,6 +528,20 @@ func _draw() -> void:
 		for index in RunState.FOES.size():
 			RouteInk.stamp(self, Vector2(214, 348 + index * 275), RunState.FOES[index],
 				false, 0.72, theme.rubric, chapter * 107 + index * 31, chapter)
+	if not right_page and not collection.is_empty() and collection[page_index].kind == "encounter":
+		var kind: String = collection[page_index].id
+		var at := Vector2(448, 655)
+		if kind == "elite":
+			for index in RunState.FOES.size():
+				var center := Vector2(214, 348 + index * 275)
+				RouteInk.stamp(self, center, RunState.FOES[index], false, 0.72,
+						theme.rubric, chapter * 107 + index * 31, chapter)
+				RouteInk.elite_ring(self, center, theme.rubric, 1.08)
+		elif kind == "boss":
+			RouteInk.stamp(self, at, RunState.FOES[chapter - 1], true,
+					2.0, theme.rubric, chapter * 107, chapter)
+		else:
+			RouteInk.event_stamp(self, at, kind, 2.4, theme.rubric)
 	ChapterStyle.margins(self, Vector2(PAGE_SIZE), chapter, false)
 	for ornament in ornaments:
 		var color := Color.WHITE

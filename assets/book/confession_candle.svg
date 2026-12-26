@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="952" viewBox="0 0 1800 952">
+  <title>Свеча, оплывающая картой</title>
+  <defs>
+    <pattern id="cut" width="15" height="23" patternUnits="userSpaceOnUse" patternTransform="rotate(-23)">
+      <path d="M2 0v17m0 4v2M8 3v20M14 0v10m0 5v8" fill="none" stroke="#29251f" stroke-width="2"/>
+    </pattern>
+    <pattern id="cross" width="27" height="29" patternUnits="userSpaceOnUse">
+      <path d="M-4 24 24-4M6 36 36 6M0 5 24 29" fill="none" stroke="#29251f" stroke-width="2.4"/>
+    </pattern>
+  </defs>
+  <g stroke="#29251f" stroke-linecap="round" stroke-linejoin="round">
+    <!-- The flame and wick belong to a bending, liquefying playing card, not a wax cylinder. -->
+    <path d="M443 408Q374 365 412 313Q445 278 438 239Q511 284 484 340Q466 368 480 395Z"
+      fill="#b9a784" stroke-width="7"/>
+    <path d="M449 388Q422 359 445 335L456 306Q481 348 460 371Z" fill="#95372a" stroke="none"/>
+    <path d="M451 414q-7-25 5-45" fill="none" stroke-width="7"/>
+    <path d="M312 421Q382 396 451 415T609 416L589 503 620 575 593 648 612 723
+      Q607 774 569 775L562 823Q545 846 530 820L521 747 491 760 481 865
+      Q461 890 441 861L433 775 404 759 396 831Q380 855 359 831L349 776
+      Q302 761 303 721L323 623 299 543Z"
+      fill="#b9a784" stroke-width="8"/>
+    <path d="M312 421Q382 396 451 415T609 416L589 503 620 575 593 648 612 723
+      Q607 774 569 775L562 823Q545 846 530 820L521 747 491 760 481 865
+      Q461 890 441 861L433 775 404 759 396 831Q380 855 359 831L349 776
+      Q302 761 303 721L323 623 299 543Z" fill="url(#cut)" stroke="none"/>
+    <path d="M338 447Q410 429 451 445T575 444L565 508 588 575 567 648 580 710
+      Q553 744 518 719L491 731 477 808 461 746 429 728 403 718 385 771
+      375 736Q335 734 334 709L352 621 330 544Z" fill="none" stroke-width="5"/>
+    <path d="M369 515 398 479 441 489 450 534 423 560 391 553Z" fill="#29251f" stroke-width="5"/>
+    <path d="m390 504 19-9 16 13-4 20-20 8-16-16Z" fill="#d2bd93" stroke-width="2"/>
+    <path d="M389 559 405 587 388 641 366 679 390 692 425 663 443 615 467 655
+      486 715 509 710 502 651 476 601 460 559 428 551Z" fill="#29251f" stroke-width="5"/>
+    <path d="M416 576 409 620 386 664M443 571l22 40 27 66" fill="none" stroke="#d2bd93" stroke-width="4"/>
+    <path d="M351 460q-14 47-5 74m221-68-8 43M344 641l-9 60m240-75 9 63
+      M360 433l4-16m188 22 8-15M335 558l-27-13M579 571l34 4"
+      fill="none" stroke-width="3"/>
+    <!-- A puddle of melted card stock, thin curls and pools join into a candle foot. -->
+    <path d="M339 814Q289 806 271 835L293 852Q249 874 287 890L357 899
+      Q374 925 424 902L496 921 555 899Q609 918 637 886L618 869
+      Q669 853 624 833L571 831 553 855 523 847 497 878 468 875 445 894 418 871 379 878Z"
+      fill="#a28e69" stroke-width="7"/>
+    <path d="M339 814Q289 806 271 835L293 852Q249 874 287 890L357 899
+      Q374 925 424 902L496 921 555 899Q609 918 637 886L618 869
+      Q669 853 624 833L571 831 553 855 523 847 497 878 468 875 445 894 418 871 379 878Z"
+      fill="url(#cross)" stroke="none"/>
+    <path d="M305 866q52 8 75-6m143 26 59-10m-180 25 29-8" fill="none" stroke="#ddc79c" stroke-width="5"/>
+    <path d="M277 917q-49-25-89-6m475-30q38-27 79-2M373 787q-24 13-33-4
+      M619 764q26 18 39 1M251 621q-66-58-45-132t45-114M666 667q68-78 24-163t-2-145"
+      fill="none" stroke-width="4"/>
+    <path d="M234 465q-25-35-8-70m-18 159 27 38M681 457l15 34m-8 96-20 39
+      M395 329l-42-37m55 8-9-35m108 65 34-31m-30 52 41-8"
+      fill="none" stroke-width="3"/>
+    <!-- A large O initial and red pen trial, separate from the live condition text. -->
+    <path d="M52 61Q18 65 24 122T63 169Q93 153 85 105T52 61ZM47 76Q28 114 46 153
+      M54 60l16-10M21 179q56-20 89-3" fill="none" stroke="#95372a" stroke-width="7"/>
+    <g transform="translate(900 0)">
+      <!-- Smoke unwinds into a second, empty card-shaped spirit; the laid copy occupies its centre. -->
+      <path d="M425 60Q525 101 454 162Q385 202 447 258Q527 323 414 356
+        M442 78Q477 114 421 159T419 252Q478 315 390 332"
+        fill="none" stroke-width="6"/>
+      <path d="M471 120q43 29 10 63m-75 91-27-34m99 77 25 19
+        M365 69q-55 49-18 86m161 74q55 23 45 63" fill="none" stroke-width="3"/>
+      <path d="M170 888Q128 812 161 703L155 537 200 393 246 309 316 283 303 307
+        261 337 228 428 209 543 227 681 201 807 230 902Z"
+        fill="#ae9a77" stroke-width="7"/>
+      <path d="M170 888Q128 812 161 703L155 537 200 393 246 309 316 283 303 307
+        261 337 228 428 209 543 227 681 201 807 230 902Z" fill="url(#cut)" stroke="none"/>
+      <path d="M680 903 714 799 696 669 716 532 682 409 622 313 559 274 577 263
+        660 296 717 383 757 524 749 669 774 803 744 904Z"
+        fill="#ae9a77" stroke-width="7"/>
+      <path d="M680 903 714 799 696 669 716 532 682 409 622 313 559 274 577 263
+        660 296 717 383 757 524 749 669 774 803 744 904Z" fill="url(#cut)" stroke="none"/>
+      <path d="M186 864Q161 811 191 699L186 546 234 390M723 869l15-74-22-125 15-133-43-132"
+        fill="none" stroke="#e0cba0" stroke-width="5"/>
+      <path d="M154 770q-73-28-67-88t-24-89m90-14q-61-32-53-88l-20-35
+        M749 741q80-37 60-101l25-57m-94-48q71-35 47-89l22-57
+        M158 920q-45-9-58 5m659-19q40-11 55 13"
+        fill="none" stroke-width="4"/>
+      <path d="m96 652-13-32m51-140-18-25m678 210 19-31m-37-151 11-27
+        M321 308q51-37 78-8m102-6q49-41 80-4" fill="none" stroke-width="2.8"/>
+      <!-- The released figure completes the picture when no physical card covers it. -->
+      <path d="M451 341Q383 356 370 428L386 481 350 537 334 626 303 709
+        Q337 754 377 726L397 779 427 748 450 809 478 755 512 784 529 729
+        Q568 755 599 714L566 639 554 554 515 486 531 427Q515 357 451 341Z"
+        fill="#b9a784" stroke-width="7"/>
+      <path d="M451 341Q383 356 370 428L386 481 350 537 334 626 303 709
+        Q337 754 377 726L397 779 427 748 450 809 478 755 512 784 529 729
+        Q568 755 599 714L566 639 554 554 515 486 531 427Q515 357 451 341Z"
+        fill="url(#cut)" stroke="none"/>
+      <path d="M451 373Q405 392 403 436L423 486 450 510 480 484 498 438Q493 394 451 373Z"
+        fill="#29251f" stroke-width="4"/>
+      <path d="M423 447q24-18 51-1M441 463l19 2" fill="none" stroke="#d8c29a" stroke-width="4"/>
+      <path d="M390 529 423 561 455 546 488 566 517 538M369 575q59 59 82 44t80-36
+        M403 586l-21 99m65-56-2 91m51-117 26 86M427 744l-22-58m73 65 14-50"
+        fill="none" stroke-width="4"/>
+      <path d="M346 790q-24 34 8 50t38-6m108 2q29 23 48-5t-5-39
+        M427 851q-29 38 7 50t36-10" fill="none" stroke-width="4"/>
+      <path d="M223 906q81 11 133-3m173 6 143-1M93 313q56-39 104-17
+        M730 257q25 5 48-15" fill="none" stroke="#95372a" stroke-width="4"/>
+    </g>
+  </g>
+</svg>
